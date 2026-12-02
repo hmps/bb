@@ -99,12 +99,18 @@
  *                              in_progress, then this status
  * - FAKE_ACP_COMPACT_UPDATE_ERROR
  *                            → error text for that terminal update
+ * - FAKE_ACP_COMPACT_EXTENSION=1
+ *                            → after answering /compact, report it with
+ *                              Devin's _cognition.ai/compaction started and
+ *                              completed notifications
  * - FAKE_ACP_RESUME_SESSION=1
  *                            → advertise and serve session/resume
  * - FAKE_ACP_ADDITIONAL_DIRECTORIES=1
  *                            → advertise sessionCapabilities.additionalDirectories
  * - FAKE_ACP_SYSTEM_PROMPT=1
  *                            → advertise sessionCapabilities.systemPrompt
+ * - FAKE_ACP_AGENT_META=<json>
+ *                            → advertise this object as agentCapabilities._meta
  * - FAKE_ACP_SESSION_BUSY_PROMPTS=<n>
  *                            → reject the first n prompts as session_busy
  *                              (omp's typed -32003 rejection)
@@ -124,6 +130,9 @@
  *                                  completed
  * - "then-unprompted-finished-compaction"
  *                                → a completed update followed by stale progress
+ * - "then-extension-compaction:<status>"
+ *                                → Devin's _cognition.ai/compaction started,
+ *                                  then <status>
  * - "hang-with-open-command"     → start a command, then hang until cancelled
  *                                  without ever closing it
  * - "stop-reason:<reason>"       → end the turn with that stop reason
@@ -154,6 +163,10 @@ const forkSession = process.env.FAKE_ACP_FORK_SESSION === "1";
 const closeSession = process.env.FAKE_ACP_CLOSE_SESSION === "1";
 const deleteSession = process.env.FAKE_ACP_DELETE_SESSION === "1";
 const systemPromptCapability = process.env.FAKE_ACP_SYSTEM_PROMPT === "1";
+const agentMeta = process.env.FAKE_ACP_AGENT_META
+  ? JSON.parse(process.env.FAKE_ACP_AGENT_META)
+  : undefined;
+const mcpHttpCapability = process.env.FAKE_ACP_MCP_HTTP === "1";
 const additionalDirectories =
   process.env.FAKE_ACP_ADDITIONAL_DIRECTORIES === "1";
 const forkReuseSourceId = process.env.FAKE_ACP_FORK_REUSE_SOURCE_ID === "1";
@@ -347,6 +360,14 @@ function compactionUpdate(compactionId, status, error) {
     status,
     ...(error === undefined ? {} : { error }),
   };
+}
+
+function notifyExtensionCompaction(status, extra = {}) {
+  send({
+    jsonrpc: "2.0",
+    method: "_cognition.ai/compaction",
+    params: { status, sessionId: activeSessionId, ...extra },
+  });
 }
 
 function notifyUpdate(update, targetSessionId = activeSessionId) {
@@ -697,6 +718,24 @@ async function handlePrompt(message) {
         ),
       );
     }
+    if (process.env.FAKE_ACP_COMPACT_EXTENSION === "1") {
+      setTimeout(() => {
+        notifyExtensionCompaction("started");
+        notifyExtensionCompaction("completed", { summary: "manual summary" });
+      }, UNPROMPTED_DELAY_MS);
+    }
+  } else if (text.includes("then-extension-compaction:")) {
+    const status = text.split("then-extension-compaction:")[1].trim();
+    notifyUpdate(messageChunk("prompted reply"));
+    setTimeout(() => {
+      notifyExtensionCompaction("started");
+      setTimeout(() => {
+        notifyExtensionCompaction(status, {
+          summary: "Full conversation history saved at /tmp/history.jsonl",
+          ...(status === "failed" ? { error: "summary model rejected" } : {}),
+        });
+      }, UNPROMPTED_DELAY_MS * 4);
+    }, UNPROMPTED_DELAY_MS);
   } else if (text.includes("then-unprompted-finished-compaction")) {
     notifyUpdate(messageChunk("prompted reply"));
     setTimeout(() => {
@@ -776,6 +815,37 @@ async function handlePrompt(message) {
         options: [
           { optionId: "yes", name: "Allow", kind: "allow_once" },
           { optionId: "no", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      outcome =
+        result?.outcome?.outcome === "selected"
+          ? result.outcome.optionId
+          : "cancelled";
+    } catch {
+      outcome = "error";
+    }
+    notifyUpdate(messageChunk(`permission:${outcome}`));
+  } else if (text.includes("request-tool-permission:")) {
+    permissionRequestCount += 1;
+    const toolCallId = `perm-tool-${permissionRequestCount}`;
+    const encoded = /request-tool-permission:(\S+)/.exec(text)?.[1] ?? "";
+    const toolCall = JSON.parse(
+      Buffer.from(encoded, "base64url").toString("utf8"),
+    );
+    notifyUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId,
+      status: "pending",
+      ...toolCall,
+    });
+    let outcome = "cancelled";
+    try {
+      const result = await requestClient("session/request_permission", {
+        sessionId: activeSessionId,
+        toolCall: { toolCallId, status: "pending", ...toolCall },
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
         ],
       });
       outcome =
@@ -1126,6 +1196,8 @@ async function handleMessage(message) {
           agentCapabilities: {
             loadSession,
             promptCapabilities: { image: false },
+            ...(agentMeta === undefined ? {} : { _meta: agentMeta }),
+            ...(mcpHttpCapability ? { mcpCapabilities: { http: true } } : {}),
             ...(forkSession ||
             resumeSession ||
             closeSession ||

@@ -791,6 +791,10 @@ code execution and only works with a co-located daemon. The `customAcpAgents`
 key in `config.json` is no longer read. Known agents, OpenCode launch settings,
 and OpenCode Go usage are covered by the `acp-provider` skill.
 
+Every ACP agent, shipped or custom, also receives the MCP servers declared in
+the workspace's `.mcp.json` at session start, next to bb's own `bb-bridge`
+server; see the `acp-provider` skill for expansion and transport rules.
+
 Agents from the official ACP registry can be added in the same settings
 section or with `bb acp registry`, `bb acp add <agent-id>`, and
 `bb acp remove <agent-id>`. An added agent is a `customAgents` entry running
@@ -1167,8 +1171,9 @@ A header button opens the card or pins it: a pinned card sits beside the
 transcript in a wide pane and moves the transcript aside in a medium one,
 and a narrow pane or window keeps the context row above the composer and
 opens the card over the transcript. Phones keep the context row above the
-composer and show no card. Plugins read how a pane
-shows thread context with `experimental_useThreadContextKind()`.
+composer and show no card. Plugins register thread context with
+`app.slots.experimental_threadContextItem` and bb places it in the context row,
+the card, or both.
 
 ## CPU priority, plugin styles, and database checkpoints
 

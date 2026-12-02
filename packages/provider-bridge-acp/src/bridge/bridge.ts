@@ -50,7 +50,7 @@ import type {
   UnansweredInteractionCause,
 } from "@bb/provider-bridge-protocol/bridge-kit";
 import { execPortableFile } from "@bb/process-utils";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { promises as fs, readFileSync, statSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, isAbsolute, basename, relative, resolve } from "node:path";
@@ -131,9 +131,12 @@ import {
   acpAgentMessageChunkUpdateSchema,
   acpCompactionUpdateSchema,
   extractAcpContentText,
-  readOpenCodeCompactionUpdate,
+  readAcpExtensionCompactionNotification,
+  readAcpMetaCompaction,
+  type AcpExtensionCompaction,
   acpUsageUpdateSchema,
   type AcpCompactionUpdate,
+  type AcpSessionUpdate,
   type AcpConfigStateResult,
   type AcpSessionModels,
   type AcpUsageUpdate,
@@ -141,6 +144,7 @@ import {
   acpWriteTextFileParamsSchema,
   type AcpContentBlock,
   type AcpPermissionOption,
+  type AcpToolKind,
 } from "../wire.js";
 import {
   ACP_CORE_CLIENT_REQUEST_METHODS,
@@ -184,6 +188,10 @@ import {
   runAcpDynamicToolMcpServer,
   type AcpMcpServerConfig,
 } from "./tool-proxy-mcp.js";
+import {
+  readWorkspaceMcpServers,
+  type AcpSessionMcpServer,
+} from "./workspace-mcp-servers.js";
 
 interface AcpSessionPolicy {
   permissionMode: "accept-edits" | "full";
@@ -234,6 +242,8 @@ interface AcpThreadSession {
   compactionUpdateOutcome: AcpCompactionUpdateOutcome | undefined;
   openAgentCompactionIds: Set<string>;
   finishedAgentCompactionIds: Set<string>;
+  openExtensionCompactionIds: Map<string, string>;
+  awaitingLateCompactionReport: boolean;
   queuedInputs: AcpPendingTurnInput[];
   promptRequestPending: boolean;
   cancelRequested: boolean;
@@ -604,12 +614,36 @@ async function ensureDynamicToolBridge(): Promise<AcpDynamicToolBridge> {
   return dynamicToolBridgePromise;
 }
 
-async function buildSessionMcpServers(
+async function buildSessionMcpServers(args: {
+  params: AcpSessionParams;
+  env: NodeJS.ProcessEnv;
+  capabilities: AcpAgentCapabilities;
+  warn: (summary: string) => void;
+}): Promise<AcpSessionMcpServer[]> {
+  const workspaceServers = await readWorkspaceMcpServers({
+    cwd: args.params.cwd,
+    env: args.env,
+    capabilities: args.capabilities.mcp,
+    reservedNames: new Set([ACP_BRIDGE_MCP_SERVER_NAME]),
+    warn: args.warn,
+  });
+  if (workspaceServers.length > 0) {
+    process.stderr.write(
+      `acp bridge: passing ${workspaceServers.length} workspace MCP servers for thread "${args.params.threadId}" (${workspaceServers.map((server) => server.name).join(", ")})\n`,
+    );
+  }
+  const bridgeServer = await buildDynamicToolMcpServer(args.params);
+  return bridgeServer === null
+    ? workspaceServers
+    : [bridgeServer, ...workspaceServers];
+}
+
+async function buildDynamicToolMcpServer(
   params: AcpSessionParams,
-): Promise<AcpMcpServerConfig[]> {
+): Promise<AcpMcpServerConfig | null> {
   const dynamicTools = params.dynamicTools ?? [];
   if (dynamicTools.length === 0) {
-    return [];
+    return null;
   }
   const bridge = await ensureDynamicToolBridge();
   const config = buildAcpMcpServerConfig({
@@ -625,7 +659,7 @@ async function buildSessionMcpServers(
   process.stderr.write(
     `acp bridge: built "${config.name}" session MCP config for thread "${params.threadId}" (${dynamicTools.length} tools)\n`,
   );
-  return [config];
+  return config;
 }
 
 const ACP_DEFAULT_MODEL: AvailableModel = {
@@ -2189,7 +2223,10 @@ function handlePermissionRequest(
     withdrawal: new AbortController(),
   };
 
-  if (session.policy.permissionMode === "full") {
+  if (
+    session.policy.permissionMode === "full" ||
+    namesSessionBridgeTool(session, toolCall)
+  ) {
     respondPermission(session, pending, "allow_once");
     return;
   }
@@ -2276,6 +2313,24 @@ function handlePermissionRequest(
       }
       answerWithoutUser(session, pending.responder, runtimeErrorCause(error));
     });
+}
+
+function namesSessionBridgeTool(
+  session: AcpThreadSession,
+  toolCall: { name?: string; kind?: AcpToolKind } | undefined,
+): boolean {
+  if (
+    toolCall?.name === undefined ||
+    (toolCall.kind !== undefined && toolCall.kind !== "other")
+  ) {
+    return false;
+  }
+  const name = toolCall.name;
+  return (session.construction.dynamicTools ?? []).some(
+    (tool) =>
+      name === `mcp_${ACP_BRIDGE_MCP_SERVER_NAME}_${tool.name}` ||
+      name === `mcp__${ACP_BRIDGE_MCP_SERVER_NAME}__${tool.name}`,
+  );
 }
 
 function acceptsWorkspaceEdit(
@@ -2607,6 +2662,8 @@ async function startAgentSession(
     compactionUpdateOutcome: undefined,
     openAgentCompactionIds: new Set(),
     finishedAgentCompactionIds: new Set(),
+    openExtensionCompactionIds: new Map(),
+    awaitingLateCompactionReport: false,
     queuedInputs: [],
     promptRequestPending: false,
     cancelRequested: false,
@@ -2648,7 +2705,16 @@ async function startAgentSession(
     }
     session.supportsLoadSession =
       supportsLoadSession || capabilities.session.resume;
-    const mcpServers = await buildSessionMcpServers(params);
+    const mcpServers = await buildSessionMcpServers({
+      params,
+      env: childEnv,
+      capabilities,
+      warn: (summary) =>
+        emitStartNotification(ACP_WARNING_METHOD, {
+          threadId: bbThreadId,
+          summary,
+        }),
+    });
 
     let sessionId: string | undefined;
     let loadedConfigOptions: readonly AcpConfigOption[] | undefined;
@@ -2756,10 +2822,9 @@ async function startAgentSession(
       session.loading = false;
       session.loadingSessionId = undefined;
       session.pendingLoadUsageUpdate = undefined;
-      const systemPromptParams =
-        params.instructions && capabilities.session.systemPrompt
-          ? dialect.systemPromptParams?.(params.instructions)
-          : undefined;
+      const systemPromptParams = params.instructions
+        ? dialect.systemPromptParams?.(params.instructions, capabilities)
+        : undefined;
       const newSession = await connection.request({
         method: "session/new",
         params: {
@@ -3359,6 +3424,7 @@ function runTurn(
   turnAlreadyOpen = false,
 ): void {
   setActivePromptKind(session, "turn");
+  session.awaitingLateCompactionReport = false;
   if (!turnAlreadyOpen) {
     emitForSession(session, ACP_TURN_STARTED_METHOD, {
       threadId: session.bbThreadId,
@@ -3702,6 +3768,7 @@ function startCompaction(
   session.awaitingFirstPrompt = false;
   session.compactionAgentMessage = "";
   session.compactionUpdateOutcome = undefined;
+  session.awaitingLateCompactionReport = true;
   emitForSession(session, ACP_COMPACTION_STARTED_METHOD, {
     threadId: session.bbThreadId,
   });
@@ -3835,12 +3902,30 @@ function handleAgentNotification(
   method: string,
   params: unknown,
 ): void {
-  if (method !== "session/update") {
-    return;
-  }
   if (session.stopping) {
     return;
   }
+  if (method === "session/update") {
+    handleSessionUpdateNotification(session, params);
+    return;
+  }
+  const extension = readAcpExtensionCompactionNotification(method, params);
+  if (
+    extension === undefined ||
+    session.loading ||
+    session.providerThreadId === "" ||
+    extension.sessionId !== session.providerThreadId
+  ) {
+    return;
+  }
+  const update = compactionUpdateFromExtension(session, extension.compaction);
+  applyLiveSessionUpdate(session, update, update);
+}
+
+function handleSessionUpdateNotification(
+  session: AcpThreadSession,
+  params: unknown,
+): void {
   const parsed = acpSessionNotificationParamsSchema.safeParse(params);
   if (!parsed.success) {
     return;
@@ -3881,25 +3966,61 @@ function handleAgentNotification(
       };
     }
   }
-  const compactionUpdate =
-    session.dialect.id === "opencode"
-      ? readOpenCodeCompactionUpdate(parsed.data.update)
-      : undefined;
-  const update = compactionUpdate ?? parsed.data.update;
+  const metaCompaction = readAcpMetaCompaction(parsed.data.update);
+  applyLiveSessionUpdate(
+    session,
+    metaCompaction === undefined
+      ? parsed.data.update
+      : compactionUpdateFromExtension(session, metaCompaction),
+    rawUpdate,
+  );
+}
+
+function compactionUpdateFromExtension(
+  session: AcpThreadSession,
+  compaction: AcpExtensionCompaction,
+): AcpCompactionUpdate {
+  const compactionId =
+    compaction.compactionId ??
+    session.openExtensionCompactionIds.get(compaction.extension) ??
+    `${compaction.extension}:${randomUUID()}`;
+  if (TERMINAL_COMPACTION_STATUSES.has(compaction.status)) {
+    session.openExtensionCompactionIds.delete(compaction.extension);
+  } else if (compaction.compactionId === undefined) {
+    session.openExtensionCompactionIds.set(compaction.extension, compactionId);
+  }
+  return {
+    sessionUpdate: "compaction_update",
+    compactionId,
+    status: compaction.status,
+    ...(compaction.error === undefined ? {} : { error: compaction.error }),
+  };
+}
+
+function applyLiveSessionUpdate(
+  session: AcpThreadSession,
+  update: AcpSessionUpdate | AcpCompactionUpdate,
+  rawUpdate: unknown,
+): void {
   const parsedCompaction = acpCompactionUpdateSchema.safeParse(update);
   if (session.activePromptKind === "compaction") {
     if (parsedCompaction.success) {
+      session.awaitingLateCompactionReport = false;
       recordCompactionUpdateOutcome(session, parsedCompaction.data);
       return;
     }
-    const chunk = acpAgentMessageChunkUpdateSchema.safeParse(
-      parsed.data.update,
-    );
+    const chunk = acpAgentMessageChunkUpdateSchema.safeParse(update);
     if (chunk.success) {
       session.compactionAgentMessage +=
         extractAcpContentText(chunk.data.content) ?? "";
     }
   } else if (parsedCompaction.success) {
+    if (session.awaitingLateCompactionReport) {
+      if (TERMINAL_COMPACTION_STATUSES.has(parsedCompaction.data.status)) {
+        session.awaitingLateCompactionReport = false;
+      }
+      return;
+    }
     trackAgentCompaction(session, parsedCompaction.data);
   }
   emitSessionUpdate(session, update, rawUpdate);
@@ -4089,24 +4210,8 @@ const acpProviderOptionsSchema = z
   .object({
     additionalWorkspaceWriteRoots: z.array(z.string()).optional(),
     acpDialect: z.string().min(1).optional(),
-    primaryModels: z.array(z.string().min(1)).optional(),
   })
   .passthrough();
-
-interface AcpModelPickerOptions {
-  primaryModels?: string[];
-}
-
-function decodeAcpModelPickerOptions(
-  providerOptions: Record<string, unknown> | undefined,
-): AcpModelPickerOptions {
-  const parsed = acpProviderOptionsSchema.parse(providerOptions ?? {});
-  return {
-    ...(parsed.primaryModels === undefined
-      ? {}
-      : { primaryModels: [...parsed.primaryModels] }),
-  };
-}
 
 function decodeAdditionalWorkspaceWriteRoots(
   providerOptions: Record<string, unknown> | undefined,
@@ -4170,15 +4275,12 @@ async function handleRequest(
       return;
 
     case "model/list": {
-      const modelPicker = decodeAcpModelPickerOptions(
-        request.params.providerOptions,
-      );
       await handleModelList(
         request.id,
         inModelListWorkspace(
           buildAcpModelListParams(
             decodeLaunchSpec(request.params.providerOptions),
-            { ...modelPicker, envVars: request.params.envVars ?? {} },
+            { envVars: request.params.envVars ?? {} },
           ),
           await resolveModelListWorkspace(request.params.cwd),
         ),
