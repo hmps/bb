@@ -7,6 +7,7 @@ import { App } from "./App";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { ApplicationUrlDialog } from "./components/ApplicationUrlDialog";
 import { AppToaster } from "./components/AppToaster";
+import { RouteNavigationProvider } from "./components/ui/app-route-anchor";
 import { registerProviderCliInstallQueryClient } from "./components/provider-cli/provider-cli-install-store";
 import { initializePreferredTheme } from "./hooks/useTheme";
 import { initializeFavicon } from "./lib/favicon-color-preference";
@@ -14,6 +15,16 @@ import { installForeignDomMutationGuard } from "./lib/foreign-dom-mutation-guard
 import { installAppQueryClientBrowserEvents } from "./lib/query-client";
 import { appQueryClient } from "./lib/app-query-client";
 import { seedPluginListFromAppShell } from "./lib/app-shell-plugin-list";
+import {
+  PAIR_ROUTE_PATH,
+  readAccessStateFromAppShell,
+  showPairingScreen,
+  watchSessionOnSocketLoss,
+} from "./lib/access-state";
+import { sdk } from "./lib/sdk";
+import { wsManager } from "./lib/ws";
+import { pairingCodeFromHash } from "./components/access/pairing-code";
+import { AccessGate } from "./components/access/AccessGate";
 import { applyAppFrameGeometry, getBbDesktopInfo } from "./lib/bb-desktop";
 import { applyCachedAppThemeCss } from "./lib/themes";
 import { installStaleChunkRecovery } from "./lib/stale-chunk-recovery";
@@ -29,6 +40,21 @@ Error.stackTraceLimit = 50;
 
 installAppQueryClientBrowserEvents(appQueryClient);
 registerProviderCliInstallQueryClient(appQueryClient);
+const shellAccess = readAccessStateFromAppShell(document);
+if (window.location.pathname === PAIR_ROUTE_PATH) {
+  if (
+    shellAccess === "unknown" &&
+    pairingCodeFromHash(window.location.hash) !== null
+  ) {
+    showPairingScreen();
+  } else if (shellAccess !== "signed-out") {
+    window.history.replaceState(window.history.state, "", "/");
+  }
+}
+watchSessionOnSocketLoss({
+  onSocketLost: (listener) => wsManager.onSocketLost(listener),
+  readSession: () => sdk.experimental_access.session(),
+});
 seedPluginListFromAppShell(appQueryClient, document, performance.timeOrigin);
 
 initializePreferredTheme();
@@ -51,13 +77,17 @@ createRoot(document.getElementById("root")!, {
   <StrictMode>
     <AppErrorBoundary>
       <QueryClientProvider client={appQueryClient}>
-        <BrowserRouter>
-          <PluginActionContextProvider>
-            <App />
-          </PluginActionContextProvider>
-          <AppToaster />
-          <ApplicationUrlDialog />
-        </BrowserRouter>
+        <AccessGate>
+          <BrowserRouter>
+            <RouteNavigationProvider>
+              <PluginActionContextProvider>
+                <App />
+              </PluginActionContextProvider>
+            </RouteNavigationProvider>
+            <AppToaster />
+            <ApplicationUrlDialog />
+          </BrowserRouter>
+        </AccessGate>
       </QueryClientProvider>
     </AppErrorBoundary>
   </StrictMode>,
