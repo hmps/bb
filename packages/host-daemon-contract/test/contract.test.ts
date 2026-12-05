@@ -1116,7 +1116,7 @@ describe("host-daemon command schemas", () => {
   });
 
   it("uses the current host-daemon protocol version", () => {
-    expect(HOST_DAEMON_PROTOCOL_VERSION).toBe(290);
+    expect(HOST_DAEMON_PROTOCOL_VERSION).toBe(291);
     expect(HOST_ARTIFACT_MAX_BYTES).toBe(256 * 1024 * 1024);
   });
 
@@ -1166,7 +1166,8 @@ describe("host-daemon command schemas", () => {
     expect(contract.isCompatibleHostDaemonProtocolVersion(287)).toBe(false);
     expect(contract.isCompatibleHostDaemonProtocolVersion(288)).toBe(false);
     expect(contract.isCompatibleHostDaemonProtocolVersion(289)).toBe(false);
-    expect(contract.isCompatibleHostDaemonProtocolVersion(290)).toBe(true);
+    expect(contract.isCompatibleHostDaemonProtocolVersion(290)).toBe(false);
+    expect(contract.isCompatibleHostDaemonProtocolVersion(291)).toBe(true);
     expect(contract.hostDaemonSupportsDesktopBrokerProof(247)).toBe(false);
     expect(contract.hostDaemonSupportsDesktopBrokerProof(248)).toBe(true);
   });
