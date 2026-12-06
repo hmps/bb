@@ -11,15 +11,10 @@
  */
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { Text } from "@astryxdesign/core/Text";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { allowAttribute, frameSandbox } from "../../src/frame.ts";
 import { isPlainPath } from "../../src/plain.ts";
+import { shellTheme, useShellTheme } from "./appearance.ts";
 import {
   api,
   CallFailed,
@@ -66,21 +61,6 @@ export const appAddress = (text: unknown) => {
   return url.href.slice(url.origin.length);
 };
 
-const darkQuery = "(prefers-color-scheme: dark)";
-/**
- * Light or dark, as the shell draws itself now (it follows the system): what a frame is told in
- * `init` and with `theme` each time it changes, so the app's page draws the same.
- */
-const useShellTheme = () =>
-  useSyncExternalStore(
-    (changed) => {
-      const query = matchMedia(darkQuery);
-      query.addEventListener("change", changed);
-      return () => query.removeEventListener("change", changed);
-    },
-    () => (matchMedia(darkQuery).matches ? "dark" : "light"),
-  );
-
 /** How long the shell waits for a frame to say it has seen `signed-out` before replacing it. */
 const signedOutWaitMs = 1000;
 
@@ -96,10 +76,25 @@ export function AppFrame({
   appsVersion,
   me,
   path,
+  leaving = false,
+  holding = false,
+  onLoaded,
   onNavigate,
   onOpen,
+  onSearch,
   onSignedOut,
 }: {
+  /**
+   * The frame of the app shown before, kept beneath the next app's until that one's page has
+   * loaded, so that the sheet does not go blank between them: it is not seen once the next page
+   * paints over it, cannot be used, and nothing it says or asks counts.
+   */
+  leaving?: boolean;
+  /** A leaving frame is beneath this one: it, not "Opening", is what shows until this one paints. */
+  holding?: boolean;
+  /** Told when this frame's page has loaded. */
+  onLoaded?: () => void;
+  onSearch: () => void;
   app: AppInfo;
   /** The version of the workspace's list of apps: when it changes, the frame is told `apis`. */
   appsVersion: string | undefined;
@@ -112,7 +107,14 @@ export function AppFrame({
   onSignedOut: () => void;
 }) {
   // Each build of the frame: where it starts, and a number that makes React make a new one.
-  const [build, setBuild] = useState(() => ({ n: 0, path }));
+  // And the theme its page is first drawn in: on the frame's address, for the page to read
+  // before its first paint (docs/protocol/4-frames.md, "Light and dark"); later changes are
+  // told with `theme`, not by loading the page again.
+  const [build, setBuild] = useState(() => ({
+    n: 0,
+    path,
+    theme: shellTheme(),
+  }));
   const frame = useRef<HTMLIFrameElement>(null);
   const port = useRef<MessagePort | undefined>(undefined);
   const lastPath = useRef(path);
@@ -127,6 +129,10 @@ export function AppFrame({
   const retired = useRef<HTMLIFrameElement | null>(null);
   const signedOut = useRef(onSignedOut);
   signedOut.current = onSignedOut;
+  const isLeaving = useRef(leaving);
+  isLeaving.current = leaving;
+  const loaded = useRef(onLoaded);
+  loaded.current = onLoaded;
   const open = useRef(onOpen);
   open.current = onOpen;
   const theme = useShellTheme();
@@ -164,7 +170,11 @@ export function AppFrame({
     loads.current = 0;
     lastPath.current = "/";
     onNavigate(`/a/${app.id}/`, true);
-    setBuild((current) => ({ n: current.n + 1, path: "/" }));
+    setBuild((current) => ({
+      n: current.n + 1,
+      path: "/",
+      theme: shellTheme(),
+    }));
   }, [app.id, onNavigate]);
 
   /**
@@ -229,7 +239,9 @@ export function AppFrame({
         retired.current = frame.current;
         loads.current = 0;
         setBuild((current) =>
-          current.n === n ? { n: n + 1, path: current.path } : current,
+          current.n === n
+            ? { n: n + 1, path: current.path, theme: shellTheme() }
+            : current,
         );
       }
     });
@@ -255,6 +267,11 @@ export function AppFrame({
         return;
       if (message.type === "signed-out-seen") {
         seen.current?.();
+      } else if (isLeaving.current) {
+        // A frame on its way out is not answered and moves nothing.
+        return;
+      } else if (message.type === "search" && to === port.current) {
+        onSearch();
       } else if (message.type === "token") {
         // Always answered, so that a frame never waits for good: a token, signed-out (sent
         // above), or unavailable (the platform is down or restarting; ask again later).
@@ -310,6 +327,7 @@ export function AppFrame({
     const onMessage = async (event: MessageEvent) => {
       const current = frame.current;
       if (current === null || current === retired.current) return;
+      if (isLeaving.current) return;
       if (event.source !== current.contentWindow) return;
       const message = event.data;
       if (typeof message !== "object" || message === null || message.bb !== 1)
@@ -349,7 +367,7 @@ export function AppFrame({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [app, me, onNavigate, rebuild, build, token, tokenWhile]);
+  }, [app, me, onNavigate, onSearch, rebuild, build, token, tokenWhile]);
 
   // The workspace's apps changed (one installed, replaced or removed): tell the frame what it
   // may use now. A frame not yet ready gets a list asked for from now on, in `init`.
@@ -375,46 +393,59 @@ export function AppFrame({
 
   // Back and forward within the app: tell the frame.
   useEffect(() => {
-    if (path === lastPath.current) return;
+    if (path === lastPath.current || isLeaving.current) return;
     lastPath.current = path;
     port.current?.postMessage({ bb: 1, type: "navigate", path });
   }, [path]);
 
   const shown = build.n;
+  // One element whether or not it is leaving, so that React keeps the frame (and its page) as
+  // it is when it starts to leave.
   return (
     <>
-      <iframe
-        key={build.n}
-        ref={frame}
-        className="app-frame"
-        title={app.name}
-        sandbox={frameSandbox(window.isSecureContext)}
-        allow={allowAttribute}
-        // The files are found by path; the app has its whole address (query and fragment too)
-        // from `init`.
-        src={`/apps/${app.id}${build.path.replace(/[?#].*$/, "")}`}
-        onLoad={(event) => {
-          if (event.currentTarget === retired.current) return;
-          setLoadedBuild(shown);
-          loads.current++;
-          if (loads.current > 1) rebuild();
-        }}
-      />
-      {waiting ? (
-        <div className="frame-state" role="status">
-          <Spinner size="sm" aria-hidden="true" />
-          <Text type="body" color="secondary">
-            Cannot reach the workspace. Trying again.
-          </Text>
-        </div>
-      ) : loadedBuild !== build.n ? (
+      {/* Beneath the frame: a frame is clear until its page draws, so this shows until then,
+          and is covered by the page's own first paint (its background, or its own picture of
+          the page loading), not drawn over it. */}
+      {!leaving && !waiting && !holding && loadedBuild !== build.n && (
         <div className="frame-state" data-quiet="">
           <Spinner size="sm" aria-hidden="true" />
           <Text type="body" color="secondary">
             Opening {app.name}
           </Text>
         </div>
-      ) : null}
+      )}
+      <iframe
+        key={build.n}
+        ref={frame}
+        // A leaving frame is not "the app's frame" to anything that looks for it: only the
+        // frame shown is `.app-frame`.
+        className={leaving ? "app-frame-leaving" : "app-frame"}
+        aria-hidden={leaving || undefined}
+        tabIndex={leaving ? -1 : undefined}
+        inert={leaving}
+        title={app.name}
+        sandbox={frameSandbox(window.isSecureContext)}
+        allow={allowAttribute}
+        // The files are found by path; the app has its whole address (query and fragment too)
+        // from `init`. The query is the shell's: the theme to draw the first paint in.
+        src={`/apps/${app.id}${build.path.replace(/[?#].*$/, "")}?bb-theme=${build.theme}`}
+        onLoad={(event) => {
+          if (event.currentTarget === retired.current || isLeaving.current)
+            return;
+          setLoadedBuild(shown);
+          loaded.current?.();
+          loads.current++;
+          if (loads.current > 1) rebuild();
+        }}
+      />
+      {waiting && !leaving && (
+        <div className="frame-state" role="status">
+          <Spinner size="sm" aria-hidden="true" />
+          <Text type="body" color="secondary">
+            Cannot reach the workspace. Trying again.
+          </Text>
+        </div>
+      )}
     </>
   );
 }

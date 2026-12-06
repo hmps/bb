@@ -10,6 +10,7 @@ the rules the platform checks, calling other apps, and deploying.
 
 ```
 app.json                    the manifest: the app's id and name, how its backend starts, where its page is
+icon.svg                    the app's icon in the workspace rail, Home and search
 api.json                    the API: its name, permissions, operations (input, output, errors), topics
 server.js                   the backend: the data (SQLite in BB_DATA_DIR), the rules, one handler per operation
 public/index.html           the page, shown in a sandboxed frame inside the shell
@@ -47,7 +48,7 @@ Each app on a box has its own id and its own API name. Change these together:
    The platform has already checked who is calling, that they hold the permission, and that the
    input fits its schema. `caller` has `id`, `name`, `email` and `role` (`owner` or `member`).
    What is left is the app's own rules: to refuse, `throw new AppError("Name", "A sentence for
-the person.")` with a name the operation declares (`NotYours`, `Gone`).
+   the person.")` with a name the operation declares (`NotYours`, `Gone`).
 3. If it changes something others see, publish it on the topic (`tell` in `server.js`), and say
    in `api.json` what the event holds.
 4. Call it from the page: `await notes.call("name", input)`. A refusal rejects with an error

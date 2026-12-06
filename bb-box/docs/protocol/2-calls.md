@@ -124,13 +124,13 @@ and, from the platform's own environment, only these, when they are set:
 - how the machine reaches the network: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
   (and the same in lowercase), `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `SSL_CERT_DIR`;
 - the variables named for the app: `BB_<APP>_...`, where `<APP>` is the app's id in capitals
-  with `_` for `-` (`BB_NOTES_MODEL` for `notes`, `BB_DO_CODE_...` for `do-code`). A variable
+  with `_` for `-` (`BB_NOTES_MODEL` for `notes`, `BB_AGENTS_...` for `agents`). A variable
   that also starts with a longer installed app's prefix is that app's only: `BB_NOTES_UI_THEME`
   goes to `notes-ui`, not to `notes` as well; with `notes-ui` not installed, it goes to
   `notes`. An app id whose prefix would start `BB_BOX_`
   (`box`, `box-...`) is refused when the app is loaded;
 - the variables the app names in its manifest's `backend.env` (page 1): a name, or a prefix
-  ending in `*` (`DOCODE_*`). It may name any variable but the platform's: another app's
+  ending in `*` (`AGENTS_*`). It may name any variable but the platform's: another app's
   included (backends are trusted code; this keeps accidents out, not a backend that wants
   more).
 
@@ -185,19 +185,19 @@ Content-Type: application/json
 
 The **caller token** is a JWT that lives 60 seconds and is made for this one call.
 
-| Claim           | Value                                                                                                                                                                                                                                                                  |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `iss`           | The platform's address                                                                                                                                                                                                                                                 |
-| `aud`           | The id of the app being called                                                                                                                                                                                                                                         |
-| `sub`           | The member's id; absent when a backend calls with no member                                                                                                                                                                                                            |
-| `name`, `email` | The member's, for display; absent with no member                                                                                                                                                                                                                       |
-| `role`          | `owner` or `member`; absent with no member                                                                                                                                                                                                                             |
-| `ws`            | The workspace's id                                                                                                                                                                                                                                                     |
-| `app`           | The id of the app that made the call: the frame's app, or the calling backend's                                                                                                                                                                                        |
-| `via`           | `browser` for a frame's call; `app` for a backend's; `agent` for one made with a backend's token that acts as a person (below), `app` then the app that asked for the token; `personal` for one made with a person's own token (below), `app` then `box`. Later `cli`. |
-| `op`            | `<api-name>/<operation>`                                                                                                                                                                                                                                               |
-| `jti`           | Unique per call                                                                                                                                                                                                                                                        |
-| `exp`           | 60 seconds from issue                                                                                                                                                                                                                                                  |
+| Claim           | Value                                                                                                                                                                                                                                                                                                                               |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iss`           | The platform's address                                                                                                                                                                                                                                                                                                              |
+| `aud`           | The id of the app being called                                                                                                                                                                                                                                                                                                      |
+| `sub`           | The member's id; absent when a backend calls with no member                                                                                                                                                                                                                                                                         |
+| `name`, `email` | The member's, for display; absent with no member                                                                                                                                                                                                                                                                                    |
+| `role`          | `owner` or `member`; absent with no member                                                                                                                                                                                                                                                                                          |
+| `ws`            | The workspace's id                                                                                                                                                                                                                                                                                                                  |
+| `app`           | The id of the app that made the call: the frame's app, or the calling backend's                                                                                                                                                                                                                                                     |
+| `via`           | `browser` for signed-in browser UI (an app frame, or Home's item query with `app: "box"`); `app` for a backend's; `agent` for one made with a backend's token that acts as a person (below), `app` then the app that asked for the token; `personal` for one made with a person's own token (below), `app` then `box`. Later `cli`. |
+| `op`            | `<api-name>/<operation>`                                                                                                                                                                                                                                                                                                            |
+| `jti`           | Unique per call                                                                                                                                                                                                                                                                                                                     |
+| `exp`           | 60 seconds from issue                                                                                                                                                                                                                                                                                                               |
 
 **A backend must refuse a call (`401`) unless** the token verifies against the platform's keys,
 is not expired, has `aud` equal to its own `BB_APP`, and has `op` equal to the operation it was
@@ -372,7 +372,7 @@ answers `200 { "token": "<a JWT>", "expiresAt": <seconds since 1970> }`. It is a
 other calls of "A backend calling the platform" are (loopback only, the backend's own token:
 `403`, `401` otherwise). `member` must be a member of the workspace, not being removed
 (`404 UnknownMember`); `label` says what the token is for, a string of 1 to 200 characters
-with no control character (`400 InvalidInput`): Do Code gives the thread.
+with no control character (`400 InvalidInput`): Agents gives the thread.
 
 ```
 POST <BB_PLATFORM_URL>/bb/token/revoke
@@ -480,7 +480,7 @@ every catalog. A backend's call is as itself, or for the member `BB-Member` name
   "workspace": "ws_...",
   "caller": {
     "via": "agent",
-    "app": "do-code",
+    "app": "agents",
     "member": { "id": "mem_...", "name": "Bea", "role": "member" }
   },
   "apis": [
@@ -533,7 +533,7 @@ every catalog. A backend's call is as itself, or for the member `BB-Member` name
 
 - `apis` are those the calling app may use: its `uses`, its own, or every API with `"uses": ["*"]`
   (page 1), sorted by name. For a person's own token, `caller` is `{ "via": "personal", "app":
-"box", "member": ... }` and every API is listed. `member` is `null` for a backend calling as itself.
+  "box", "member": ... }` and every API is listed. `member` is `null` for a backend calling as itself.
 - An operation, topic or raw route is listed when it is public, or when it is private and the
   caller is the serving app's own frame or backend. A token that acts as a person never sees a
   private one, not even its own app's (it could never call it).
@@ -553,7 +553,7 @@ before; only what it could never call is left out.
 
 ```
 POST /mcp
-Authorization: Bearer <a token that acts as a person>
+Authorization: Bearer <a token that acts as a person, or an MCP client's access token>
 Content-Type: application/json
 Accept: application/json, text/event-stream
 
@@ -581,12 +581,14 @@ and a call is the router's own (checks 3 to 7, then Hop 2).
   `{ "name": "bb-box", "title": "bb box", "version": "1" }`, and `instructions` say in a few
   sentences what the box is, how the three tools go together, and that the operation
   `app.bb.box/guide` says how to write and deploy an app.
-- **Check 1, on every request:** a token that acts as a person, and only that. No token, an
-  ended one, a frame's token or a backend's own `BB_APP_TOKEN`: `401 Unauthenticated` with the
-  platform's body (a sentence that says which) and `WWW-Authenticate: Bearer`. Sign-in for
-  clients outside the box is later (it will say where to sign in, in that header); meanwhile a
-  person makes a token of their own in Settings, Tokens, and gives it to the client. The workspace,
-  the member and the app whose reach it is are the token's. The guard on `Host` applies as
+- **Check 1, on every request:** a token that acts as a person (a backend's, or a person's own),
+  or an access token an MCP client was given by signing in (below, "Signing in an MCP client"),
+  and only that. No token, an ended one, a frame's token or a backend's own `BB_APP_TOKEN`: `401
+  Unauthenticated` with the platform's body (a sentence that says which) and
+  `WWW-Authenticate: Bearer resource_metadata="<public address>/.well-known/oauth-protected-resource/mcp"`,
+  where a client finds how to sign in (RFC 9728); when a token was sent, also
+  `error="invalid_token"` and the same sentence as `error_description`. The workspace, the member
+  and the app whose reach it is are the token's. The guard on `Host` applies as
   everywhere; any `Origin` is taken, as on `/api` (a page on another name is refused by the
   `Host` guard, and a browser never sends the token on its own). Calls in flight count per token
   together with its HTTP calls.
@@ -641,6 +643,104 @@ not take that string as it is, and it is JSON of an object or a list, the value 
 input. Describing a private operation answers the refusal a call
 would; an API no app serves, "No app here serves <api>.", as the catalog route does.
 
+### Signing in an MCP client
+
+An MCP client outside the box (Claude, Claude Code, Cursor, ChatGPT, VS Code) is given only
+`<public address>/mcp`. The box is its own authorization server, for its own MCP server and
+nothing else, as the MCP authorization specification says (revision 2025-11-25, which the
+clients implement; 2026-07-28 keeps it and deprecates registration in favour of documents): OAuth
+2.1's authorization code with PKCE, and refresh tokens. Every address below is on the public
+address (`BB_BOX_URL`), never the request's `Host`, and works only there.
+
+| Route                                           | Answer                                                                                                                                                                                                                                                   |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /.well-known/oauth-protected-resource/mcp` | `{ resource: "<public>/mcp", authorization_servers: ["<public>"], bearer_methods_supported: ["header"], resource_name: "bb box" }` (RFC 9728); the same at `/.well-known/oauth-protected-resource`                                                       |
+| `GET /.well-known/oauth-authorization-server`   | RFC 8414: `issuer` the public address; the four endpoints below; `code` only; `authorization_code` and `refresh_token`; PKCE `S256` only; `none` only; `client_id_metadata_document_supported` and `authorization_response_iss_parameter_supported` true |
+| `POST /oauth/register` (JSON)                   | RFC 7591: `201 { client_id: "oc_...", client_id_issued_at, client_name, redirect_uris, grant_types, response_types, token_endpoint_auth_method: "none" }`: a public client, no secret                                                                    |
+| `GET /oauth/authorize`                          | `302` to the shell's page that asks the person, `/approve/<id>`; or back to the client with an error                                                                                                                                                     |
+| `POST /oauth/token` (form)                      | `{ access_token: "bbma_...", token_type: "Bearer", expires_in: 3600, refresh_token: "bbmr_..." }`, `Cache-Control: no-store`                                                                                                                             |
+| `POST /oauth/revoke` (form: `token`)            | `200`: the token's grant has ended, if it was one (RFC 7009)                                                                                                                                                                                             |
+
+Any other `/.well-known/` address is `404` (OpenID Connect's included: none is offered). These
+take any `Origin` and no cookie: nothing here acts as the person whose browser it is.
+
+**How a client becomes known.** By a document at an https address that is its id (OAuth Client
+ID Metadata Documents, which Claude, Claude Code, ChatGPT and VS Code use when offered): the box
+fetches it when the client asks, https on the default port, only from public addresses (the
+connection's own lookup drops loopback, private, link-local, shared and reserved ones), no
+redirect followed, 5 seconds and 5 KB at most, kept as its `Cache-Control` says (an hour at
+most). It must name itself as its `client_id`, list `redirect_uris`, have no secret, and let the
+client authenticate with nothing (`token_endpoint_auth_method` `none`, or `none` among
+`token_endpoint_auth_methods_supported`). Or by registering (RFC 7591, which Cursor uses): up to
+10 `redirect_uris`, `client_name` up to 100 characters (control characters and those that turn
+text around are taken out). A registered client nobody approved is forgotten after a day; one
+approved, 30 days after its last grant is gone; at most 1000 are kept, the oldest nobody approved
+making room for a new one. A redirect address is https, `http` on `127.0.0.1`, `[::1]` or
+`localhost` (a program on the person's computer, any port: RFC 8252), or an app's own scheme
+(`cursor://`), never `javascript:`, `data:` and the like, and with no fragment.
+
+**The authorization request** takes `response_type=code`, `client_id`, `redirect_uri` (matched
+exactly to one the client has, but for the port of a loopback address), `code_challenge` with
+`code_challenge_method=S256`, `state`, and `resource`: the MCP server's address, or the box's (it
+serves one MCP server); left out, the same. A client the box does not know, a missing
+`redirect_uri` or one that does not match, or a parameter sent twice, is said on the shell's page
+(`/approve/<id>` shows the sentence to anyone) and the browser is not sent to the client. Anything
+else wrong goes back to the client as RFC 6749 says, with `error`, `error_description`, `state`
+and `iss`: `unsupported_response_type`, `invalid_request` (no PKCE, a method other than `S256`),
+`invalid_target` (another resource).
+
+**The person's answer.** The page shows the name the client gave, said to be its own word; where
+it is described, for a client known by its document; where it sends the person back to (a site's
+host; a program on this computer, with a warning that any program there can listen; an app's
+scheme, with the same warning); and what approving gives: what the person can do here, through
+the box's APIs, until they end it. A person who is not signed in signs in first (with a password,
+or through GitHub, which comes back to the page) and is asked the same question. It is asked
+every time a client asks: an earlier approval of the same client is never taken as this one. The
+page answers with the shell's routes, the cookie and the shell's origin only (another origin,
+`null` included, is `403`), and cannot be framed:
+
+| Route                                  | Answer                                                                                                                                                                                             |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /shell/approvals/<id>`            | `{ client: { name?, documentHost? }, redirect: { uri, kind, host }, expiresAt }`; `400 InvalidInput` with the sentence for a request refused on the page; `404` once answered or after ten minutes |
+| `POST /shell/approvals/<id> {approve}` | `{ url }`: where the page sends the browser, the client's address with `code`, `state` and `iss`, or `error=access_denied`. Once                                                                   |
+| `GET /shell/clients`                   | `{ clients, mcp }`: the grants that hold, newest first, the owner's list every member's; `mcp` the address to give a client                                                                        |
+| `DELETE /shell/clients/<id>`           | `{}`: it ends at once; `404` for one that is not there for this member                                                                                                                             |
+
+A client in the list is `{ id: "og_...", client, redirect, member: { id, name }, approvedAt,
+lastUsedAt }`.
+
+**The token endpoint.** A form (`application/x-www-form-urlencoded`), with `client_id` and no
+secret (a `client_secret`, or `Authorization: Basic`, is `401 invalid_client`: the box gives
+none). `grant_type=authorization_code` takes `code`, `code_verifier` and, if sent,
+`redirect_uri` and `resource`: a code works once, for a minute, for the client and the way back
+it was given for, with the verifier of its challenge; turned in a second time, the grant it gave
+ends. `grant_type=refresh_token` takes `refresh_token`: a new access token and a new refresh
+token, the one turned in spent. A spent one turned in again within half a minute is given a
+pair again (a client whose answer was lost, or two of its processes asking at once;
+`BB_BOX_MCP_REFRESH_GRACE_SECONDS`, 0 for never); later than that it ends the grant, whoever
+holds the other copy. Refusals are RFC 6749's, `400` with `{ error, error_description }`: `invalid_grant`
+(a code or refresh token that is unknown, spent, past its time, another client's, of a grant that
+ended, or whose person is gone; a verifier that does not match), `invalid_request`,
+`invalid_client` (`401`), `invalid_target`, `unsupported_grant_type`.
+
+**A grant** acts as the person who approved it, with their reach, as a person's own token does:
+every public API through the platform's own app (`box`, `via: "personal"` to a backend), on
+`/mcp` only. Its tokens on the API, raw routes, git or the shell are `401 Unauthenticated`, "This
+token was given to an MCP client, and is taken on /mcp only: for anything else, make a token in
+Settings, Tokens." Its access token lives an hour; its refresh token 90 days, and each refresh
+gives another 90. It ends when its person or the owner ends it in Settings, when the client
+revokes it, after 90 days without a refresh, and when its member is removed (at once: each use
+checks). An access token of a grant that ended is `401` "This client's approval has ended: it was
+ended in Settings or by the client, it went unused for 90 days, or the person who approved it is
+no longer in the workspace. Connect the client again." Only the tokens' SHA-256 are kept, so a
+copy of `platform.sqlite` gives none; they are never written to the log. What it holds open is
+tracked as a token's, under `token:<grant id>`.
+
+**Limits per address** (as every limit counts it: behind a proxy with `BB_BOX_TRUST_PROXY`, the
+caller's): 20 registrations an hour; 60 requests a minute to the token and revocation endpoints
+together; 60 authorization requests a minute (each may fetch a document). Over the limit: `429`
+with `temporarily_unavailable` and `Retry-After`.
+
 ## Retries
 
 A mutation that must land once takes a `requestId` in its input and the backend remembers it.
@@ -670,14 +770,14 @@ is stopping).
 | `apps.list`         | `{}`                                | `{ apps }`: each app's id, name, live version (null once removed), versions newest first, `dependents`, `comesWithBbBox`, `usesEveryApi` |
 | `apps.makeLive`     | `{ "app": "notes", "version": 1 }`  | `{ app, version, message }`                                                                                                              |
 | `apps.remove`       | `{ "app": "notes", "with": [ids] }` | `{ app, version: null, removed, message }`; `with` must be exactly its dependents                                                        |
-| `apps.installAgain` | `{ "app": "do-code" }`              | `{ app, version, message }`: the version that came with bb box, live again; or the tip of `main` of its repository, built anew           |
+| `apps.installAgain` | `{ "app": "agents" }`               | `{ app, version, message }`: the version that came with bb box, live again; or the tip of `main` of its repository, built anew           |
 | `guide`             | `{}`                                | `{ guide }`: the guide to writing an app, in Markdown, with this box's address and workspace                                             |
 
 Its raw routes, at `/api/w/<workspace>/raw/box/<prefix>`:
 
 - `POST /install` with an app's folder packed as a `.tgz` as the body: installed as a new
   version (built first, if its `app.json` has `build`) and made live, answered `{ app, version,
-message }` once it is live, which a build can make minutes. The body is read as it arrives,
+  message }` once it is live, which a build can make minutes. The body is read as it arrives,
   straight into the unpacking, with **no limit of size**; the only deadline is that something of
   it arrives every 30 seconds (`408 TimedOut`, "Nothing more of the archive arrived for 30
   seconds. Nothing was installed.", and nothing of it is kept).
@@ -722,13 +822,13 @@ platform says comes back in the push's output, on `remote:` lines:
 
 - `Jot version 2 is live.`: accepted; `main` is the commit. The version's `source` is `git`, its
   `commit` the commit's hash. With the same files as the live version: `Jot version 1 is
-already live with these files.`, accepted, and nothing else changes.
+  already live with these files.`, accepted, and nothing else changes.
 - Any refusal of an install, the same sentence (`NotLive`'s with what the backend printed after
   "It printed:", `BuildFailed`'s with the end of what the build printed): the push is rejected
   and `main` does not move. Also refused: `app.json`'s `id` that is not the repository's name
   (both are named), a backend whose `package.json` names `dependencies` with no `node_modules`
   and no `build`, deleting `main`, and a push whose `main` moved since the pusher fetched (`main
-moved since you fetched it: ...`).
+  moved since you fetched it: ...`).
 - A version that is built (page 1, `build`) says so first (`Building Jot version 3.`), then each
   command (`$ npm ci`) and every line it prints, as it prints it, then `Jot version 3 is built.`,
   before the sentence above. While a build prints nothing, git sends a keepalive every 5 seconds
@@ -736,7 +836,7 @@ moved since you fetched it: ...`).
   goes away (Ctrl-C, a dropped connection) calls the build off: it is stopped with every process
   it started, and the version is recorded refused.
 - Other branches and tags are kept, and nothing is installed from them: `Only main is installed:
-try, v2 are kept, and nothing is installed from them.` A forced push to `main` is a push like
+  try, v2 are kept, and nothing is installed from them.` A forced push to `main` is a push like
   another.
 
 Two pushes to one repository take their turn: the second's hook waits until the first has

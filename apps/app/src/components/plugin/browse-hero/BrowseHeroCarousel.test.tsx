@@ -7,7 +7,7 @@ import {
   BROWSE_ARCHETYPES,
   UTILITY_EXAMPLES,
   briefPrompt,
-} from "./browse-hero-archetypes";
+} from "@bb/client-core";
 import { BrowseArchetypeCards } from "./BrowseArchetypeCards";
 import { BrowseHeroCarousel } from "./BrowseHeroCarousel";
 import { TooltipProvider } from "@bb/shared-ui/tooltip";

@@ -8,6 +8,8 @@ import {
   fauxThinking,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
+import { testSeam, type EchoReply } from "./harness.js";
+import { SUMMARY_ASK } from "./idle-compaction.js";
 
 export const ECHO_PROVIDER = "echo";
 export const ECHO_MODEL_ID = "echo-1";
@@ -15,6 +17,18 @@ export const ECHO_TEXT_MODEL_ID = "echo-text";
 export const ECHO_CONTEXT_WINDOW = 128_000;
 const ECHO_TOKENS_PER_SECOND = 60;
 const QUEUED_RESPONSES = 16;
+const OWN_SUMMARIZER_ASK = "Create a structured context checkpoint summary";
+
+export const ECHO_SUMMARY = [
+  "## Goal",
+  "Carry on from where the conversation was summarized.",
+  "",
+  "## Constraints & Preferences",
+  "- (none)",
+  "",
+  "## Critical Context",
+  "- (none)",
+].join("\n");
 
 interface ScriptMessage {
   role: string;
@@ -76,6 +90,18 @@ function contentOf(context: ScriptContext): string {
   return `content: ${JSON.stringify(users)}`;
 }
 
+function picturesOf(context: ScriptContext): string {
+  const pictures = context.messages.flatMap((message) =>
+    Array.isArray(message.content)
+      ? message.content
+          .map(blockOf)
+          .filter((block) => block.type === "image")
+          .map((block) => ({ role: message.role, ...block }))
+      : [],
+  );
+  return `pictures: ${JSON.stringify(pictures)}`;
+}
+
 function toolLines(text: string): ToolLine[] {
   const lines: ToolLine[] = [];
   for (const line of text.split("\n")) {
@@ -100,6 +126,9 @@ function echoAnswer(context: ScriptContext): AssistantMessage {
     .slice(lastUserIndex + 1)
     .filter((message) => message.role === "toolResult");
 
+  if (said.includes(SUMMARY_ASK) || said.includes(OWN_SUMMARIZER_ASK)) {
+    return fauxAssistantMessage(ECHO_SUMMARY);
+  }
   const tools = toolLines(said);
   const nextTool = tools[results.length];
   if (nextTool !== undefined) {
@@ -121,6 +150,11 @@ function echoAnswer(context: ScriptContext): AssistantMessage {
   }
   if (/^\/content\b/mu.test(said)) {
     return fauxAssistantMessage(contentOf(context));
+  }
+  if (/^\/pictures\b/mu.test(said)) {
+    return fauxAssistantMessage(
+      `${picturesOf(context)}\n\nThe tool returned:\n\n${messageText(results.at(-1)?.content)}`,
+    );
   }
   if (tools.length > 0) {
     return fauxAssistantMessage(
@@ -157,11 +191,29 @@ function echoAnswer(context: ScriptContext): AssistantMessage {
   return fauxAssistantMessage(`echo: ${said}`);
 }
 
+function scripted(reply: EchoReply): AssistantMessage {
+  if (reply.error !== undefined) {
+    return fauxAssistantMessage([], {
+      stopReason: "error",
+      errorMessage: reply.error,
+    });
+  }
+  if (reply.toolCall !== undefined) {
+    return fauxAssistantMessage(
+      [fauxToolCall(reply.toolCall.name, reply.toolCall.arguments as never)],
+      { stopReason: "toolUse" },
+    );
+  }
+  return fauxAssistantMessage(reply.text ?? "");
+}
+
 export interface EchoModels {
   models: Models;
 }
 
 export function createEchoModels(): EchoModels {
+  const seam = testSeam().echo;
+  const contextWindow = seam?.contextWindow ?? ECHO_CONTEXT_WINDOW;
   const faux = fauxProvider({
     provider: ECHO_PROVIDER,
     tokensPerSecond: ECHO_TOKENS_PER_SECOND,
@@ -170,24 +222,49 @@ export function createEchoModels(): EchoModels {
         id: ECHO_MODEL_ID,
         name: "Echo",
         reasoning: true,
-        contextWindow: ECHO_CONTEXT_WINDOW,
+        contextWindow,
       },
       {
         id: ECHO_TEXT_MODEL_ID,
         name: "Echo (text only)",
         reasoning: true,
-        contextWindow: ECHO_CONTEXT_WINDOW,
+        contextWindow,
         input: ["text"],
       },
     ],
   });
-  const answer = (context: ScriptContext): AssistantMessage => {
+  if (seam?.longCacheSeconds !== undefined) {
+    for (const model of faux.models) {
+      model.promptCache = { long: seam.longCacheSeconds };
+    }
+  }
+  const answer = (
+    context: ScriptContext,
+    options?: { cacheRetention?: string; sessionId?: string },
+    _state?: unknown,
+    model?: { id: string },
+  ): AssistantMessage => {
     if (faux.getPendingResponseCount() < QUEUED_RESPONSES) {
       faux.appendResponses(
         Array.from({ length: QUEUED_RESPONSES }, () => answer),
       );
     }
-    return echoAnswer(context);
+    const reply = testSeam().echo?.answer?.({
+      model: model?.id ?? ECHO_MODEL_ID,
+      messages: context.messages,
+      options:
+        options === undefined
+          ? undefined
+          : {
+              ...(options.cacheRetention === undefined
+                ? {}
+                : { cacheRetention: options.cacheRetention }),
+              ...(options.sessionId === undefined
+                ? {}
+                : { sessionId: options.sessionId }),
+            },
+    });
+    return reply === undefined ? echoAnswer(context) : scripted(reply);
   };
   faux.setResponses(Array.from({ length: QUEUED_RESPONSES }, () => answer));
   const models = createModels();

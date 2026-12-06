@@ -35,6 +35,7 @@
     "bb-plugin-inline-vis": "workspace:*",
     "bb-plugin-keep-awake": "workspace:*",
     "bb-plugin-memory": "workspace:*",
+    "bb-plugin-bb--skills": "workspace:*",
     "bb-plugin-navigation": "workspace:*",
     "bb-plugin-monaco-editor": "workspace:*",
     "bb-plugin-pdf-preview": "workspace:*",

@@ -7,6 +7,7 @@ export const MAX_EXEC_TIMEOUT_MS = 600_000;
 
 export const MAX_READ_WAIT_MS = 30_000;
 export const PUT_CHUNK_BYTES = 4 * 1024 * 1024;
+export const PICTURE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
 const commandId = z.string().regex(/^[A-Za-z0-9_-]{8,80}$/u);
 const commandState = z.enum([
@@ -47,6 +48,10 @@ export const machineHostContract = defineRpcContract({
         id: commandId,
         command: z.string().min(1),
         cwd: z.string().nullable(),
+        env: z.record(
+          z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u),
+          z.string(),
+        ),
         timeoutMs: z.number().int().positive().max(MAX_EXEC_TIMEOUT_MS),
       })
       .strict(),
@@ -68,6 +73,7 @@ export const machineHostContract = defineRpcContract({
         cwd: z.string().nullable(),
         exitCode: z.number().int().nullable(),
         startError: z.string().nullable(),
+        shell: z.enum(["bash", "sh", "cmd"]).nullable(),
         timedOut: z.boolean(),
         truncated: z.boolean(),
         killed: z.boolean(),
@@ -80,7 +86,20 @@ export const machineHostContract = defineRpcContract({
     output: z.object({ state: commandState }).strict(),
   },
   read: {
-    input: z.object({ path: z.string().min(1) }).strict(),
+    input: z
+      .object({
+        path: z.string().min(1),
+        picture: z
+          .object({
+            maxEdge: z.number().int().positive(),
+            maxPixels: z.number().int().positive(),
+            maxBytes: z.number().int().positive(),
+          })
+          .strict()
+          .nullable()
+          .optional(),
+      })
+      .strict(),
     output: z.discriminatedUnion("status", [
       z
         .object({
@@ -89,6 +108,26 @@ export const machineHostContract = defineRpcContract({
           content: z.string(),
           truncated: z.boolean(),
           bytes: z.number().int(),
+        })
+        .strict(),
+      z
+        .object({
+          status: z.literal("picture"),
+          path: z.string(),
+          bytes: z.number().int(),
+          mimeType: z.string(),
+          width: z.number().int().nullable(),
+          height: z.number().int().nullable(),
+          shown: z
+            .object({
+              data: z.string(),
+              mimeType: z.string(),
+              width: z.number().int(),
+              height: z.number().int(),
+            })
+            .strict()
+            .nullable(),
+          refusal: z.string().nullable(),
         })
         .strict(),
       z.object({ status: z.literal("failed"), error: z.string() }).strict(),

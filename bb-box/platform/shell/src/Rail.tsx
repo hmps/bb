@@ -1,23 +1,28 @@
 /**
- * The rail, after Do Code's (apps/web/src/components/AppRail.tsx there): a narrow column of icon
+ * The rail, after Agents' (apps/web/src/components/AppRail.tsx there): a narrow column of icon
  * buttons at the far left of a wide screen, each with its name as a tooltip, the open one filled.
  * At the top one entry per app; at the bottom bb box's own Settings, then the person's account
  * as a menu. No counts, and nothing of an app's own. On a phone there is no rail: the same
- * entries are a row at the foot of the screen, in the form of the row at the foot of Do Code's
+ * entries are a row at the foot of the screen, in the form of the row at the foot of Agents'
  * phone sidebar (AppRailMobile there).
  */
 import { Avatar } from "@astryxdesign/core/Avatar";
 import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Text } from "@astryxdesign/core/Text";
-import { Tooltip } from "@astryxdesign/core/Tooltip";
+import {
+  Rail as AppRail,
+  RailGroup,
+  RailMark,
+  RailEntry as Entry,
+} from "@bb-box/ui";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { AppInfo, Me } from "./api.ts";
 import { LogOutIcon, SettingsIcon } from "./icons.tsx";
 
 type Placement = "end" | "above";
 
-/** A screen narrower than Do Code's own breakpoint (768px) is a phone's: no rail. */
+/** A screen narrower than Agents' own breakpoint (768px) is a phone's: no rail. */
 const phoneQuery = "(max-width: 767px)";
 export const usePhone = () =>
   useSyncExternalStore(
@@ -41,15 +46,16 @@ export interface RailProps {
 /** The rail of a wide screen. */
 export function Rail(props: RailProps) {
   return (
-    <nav aria-label="Apps" className="rail">
-      <div className="rail-apps">
+    <AppRail label="Apps">
+      <HomeMark {...props} />
+      <RailGroup grow>
         <AppEntries {...props} placement="end" />
-      </div>
-      <div className="rail-foot">
+      </RailGroup>
+      <RailGroup>
         <SettingsEntry {...props} placement="end" />
         <AccountMenu {...props} placement="end" />
-      </div>
-    </nav>
+      </RailGroup>
+    </AppRail>
   );
 }
 
@@ -57,6 +63,7 @@ export function Rail(props: RailProps) {
 export function PhoneBar(props: RailProps) {
   return (
     <nav aria-label="Apps" className="phone-bar">
+      <HomeMark {...props} />
       <div className="phone-bar-apps">
         <AppEntries {...props} placement="above" />
       </div>
@@ -68,6 +75,22 @@ export function PhoneBar(props: RailProps) {
   );
 }
 
+function HomeMark({ me, go }: RailProps) {
+  return (
+    <RailMark
+      label="Home"
+      tooltip={me.workspace.name}
+      href="/"
+      current={location.pathname === "/"}
+      onClick={(event) => {
+        event.preventDefault();
+        go("/");
+      }}
+    >
+      bb
+    </RailMark>
+  );
+}
 function AppEntries({
   apps,
   open,
@@ -97,8 +120,8 @@ function SettingsEntry({
     <RailEntry
       label="Settings"
       icon={<SettingsIcon />}
-      active={open === undefined}
-      path="/settings"
+      active={open === undefined && location.pathname.startsWith("/settings")}
+      path="/settings/members"
       go={go}
       placement={placement}
     />
@@ -125,20 +148,18 @@ function RailEntry({
   placement: Placement;
 }) {
   return (
-    <Tooltip content={label} placement={placement}>
-      <IconButton
-        label={label}
-        icon={icon}
-        href={path}
-        variant={active ? "secondary" : "ghost"}
-        aria-current={active ? "page" : undefined}
-        data-rail-entry=""
-        onClick={(event) => {
-          event.preventDefault();
-          go(path);
-        }}
-      />
-    </Tooltip>
+    <Entry
+      label={label}
+      icon={icon}
+      current={active}
+      href={path}
+      placement={placement}
+      data-rail-entry=""
+      onClick={(event) => {
+        event.preventDefault();
+        go(path);
+      }}
+    />
   );
 }
 
@@ -146,7 +167,7 @@ function RailEntry({
  * An app's icon: its own SVG file, as an image (it is the app's file, never put into the shell's
  * document), or, with none, the first letter of its name on a neutral tile.
  */
-function AppGlyph({ app }: { app: AppInfo }) {
+export function AppGlyph({ app }: { app: AppInfo }) {
   if (app.icon !== undefined) {
     return <img className="app-icon" src={app.icon} alt="" draggable={false} />;
   }

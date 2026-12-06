@@ -22,6 +22,7 @@ import {
   type ThreadEnvironmentSource,
 } from "./thread-environments.js";
 import {
+  PICTURES_PER_MESSAGE,
   SAVE_ATTACHMENT_TOOL,
   sizeText,
   type ConversationAttachments,
@@ -39,6 +40,7 @@ import {
   type Machine,
   type Machines,
 } from "./machines.js";
+import { pictureResult, sightOf } from "./read-pictures.js";
 import { pause, type AgentTool } from "./tools.js";
 import {
   CUT_OFF_CODE,
@@ -81,6 +83,7 @@ export interface MachineToolsArgs {
   callerEnded?(callId: string): boolean;
   attachments?: ConversationAttachments;
   threadOf?(conversationId: ConversationId): Promise<string | undefined>;
+  projectOf?(threadId: string): Promise<string | undefined>;
   made?: ThreadEnvironmentSource;
 }
 
@@ -307,24 +310,41 @@ function refused(machine: Machine): ToolExecutionResult | null {
       };
 }
 
-function exitLine(result: {
+interface CommandEnd {
   exitCode: number | null;
+  shell: "bash" | "sh" | "cmd" | null;
   timedOut: boolean;
   truncated: boolean;
   killed: boolean;
-}): string {
+}
+
+function failed(end: CommandEnd): boolean {
+  return end.timedOut || end.killed || end.exitCode !== 0;
+}
+
+function exitLine(end: CommandEnd, timeoutMs: number): string {
+  const seconds = timeoutMs / 1000;
   const parts = [
-    result.timedOut
-      ? "The command was stopped because it ran past its time limit."
-      : result.killed
+    end.timedOut
+      ? `The command was stopped because it ran past its time limit of ${seconds} second${seconds === 1 ? "" : "s"}.`
+      : end.killed
         ? "The command was stopped on the machine before it finished: the process running it was told to stop, as happens when the machine shuts down or its bb daemon's service is stopped."
-        : `Exit code: ${result.exitCode ?? "none (killed by a signal)"}.`,
+        : `Exit code: ${end.exitCode ?? "none (killed by a signal)"}.`,
   ];
-  if (result.truncated) {
+  if (end.shell === "sh" && failed(end)) {
+    parts.push("This machine has no bash, so the command ran with sh.");
+  }
+  if (end.truncated) {
     parts.push("The output was cut at its size limit.");
   }
   return parts.join(" ");
 }
+
+function onOwnLine(output: string): string {
+  return output.length === 0 || output.endsWith("\n") ? output : `${output}\n`;
+}
+
+const MAX_TIMEOUT_REFUSAL = `timeout_seconds is at most ${MAX_EXEC_TIMEOUT_MS / 1000}, so the command was not run. Start a longer command in the background with its output in a file (\`nohup bash -c '...; echo "EXIT $?"' > /tmp/name.log 2>&1 < /dev/null &\`) and read the file from a loop with the \`wait\` tool.`;
 
 export function createMachineTools(args: MachineToolsArgs): MachineTools {
   const { client, machines, stops } = args;
@@ -362,6 +382,28 @@ export function createMachineTools(args: MachineToolsArgs): MachineTools {
     return first
       ? Math.min(unreachableAfterMs, waits.startWithinMs ?? START_WITHIN_MS)
       : unreachableAfterMs;
+  }
+
+  async function commandEnvironment(
+    conversationId: ConversationId,
+  ): Promise<Record<string, string>> {
+    const threadId = await args.threadOf?.(conversationId);
+    if (threadId === undefined) {
+      return {};
+    }
+    let projectId: string | undefined;
+    try {
+      projectId = await args.projectOf?.(threadId);
+    } catch (error) {
+      args.log(
+        `the project of thread ${threadId} could not be read, so its commands are not told BB_PROJECT_ID`,
+        error,
+      );
+    }
+    return {
+      BB_THREAD_ID: threadId,
+      ...(projectId === undefined ? {} : { BB_PROJECT_ID: projectId }),
+    };
   }
 
   let disposed = false;
@@ -639,14 +681,14 @@ export function createMachineTools(args: MachineToolsArgs): MachineTools {
     ),
     timeout_seconds: opt(
       num({
-        description: `Seconds before the command is stopped. Default ${DEFAULT_EXEC_TIMEOUT_MS / 1000}, at most ${MAX_EXEC_TIMEOUT_MS / 1000}.`,
+        description: `Seconds before the command is stopped. Default ${DEFAULT_EXEC_TIMEOUT_MS / 1000}, at most ${MAX_EXEC_TIMEOUT_MS / 1000}: more is refused.`,
       }),
     ),
   });
   const bash = defineTool<typeof bashParameters>({
     name: "bash",
     description:
-      "Run a shell command on a machine and return its output and exit code.",
+      "Run a command on a machine with bash (with sh on a machine that has no bash, with cmd.exe on Windows) and return its output and exit code. When it does not exit 0, `output` ends with a line in square brackets saying how it ended.",
     parameters: bashParameters,
     replay: "safe",
     structuredOutputSchema: obj({
@@ -655,21 +697,22 @@ export function createMachineTools(args: MachineToolsArgs): MachineTools {
       timedOut: bool(),
     }),
     execute: async (input, api, context): Promise<ToolExecutionResult> => {
+      const askedMs =
+        (input.timeout_seconds ?? DEFAULT_EXEC_TIMEOUT_MS / 1000) * 1000;
+      if (askedMs > MAX_EXEC_TIMEOUT_MS) {
+        return {
+          output: text(MAX_TIMEOUT_REFUSAL),
+          isError: true,
+          details: { machine: input.machine, refused: "timeout" },
+        };
+      }
       const work = await workMemo(COMMAND_MEMO, input.machine, api, context);
       if ("refusal" in work) {
         return work.refusal;
       }
       const { memo, first } = work;
       const signal = context.abortSignal;
-      const timeoutMs = Math.round(
-        Math.max(
-          1_000,
-          Math.min(
-            MAX_EXEC_TIMEOUT_MS,
-            (input.timeout_seconds ?? DEFAULT_EXEC_TIMEOUT_MS / 1000) * 1000,
-          ),
-        ),
-      );
+      const timeoutMs = Math.round(Math.max(1_000, askedMs));
       let output = "";
       const uncollected = (
         kind: Uncollected,
@@ -689,6 +732,7 @@ export function createMachineTools(args: MachineToolsArgs): MachineTools {
       };
       try {
         if (first) {
+          const env = await commandEnvironment(api.conversationId);
           await reach(memo.machineName, signal, waitFor(true), () =>
             client.call(
               "commandStart",
@@ -696,6 +740,7 @@ export function createMachineTools(args: MachineToolsArgs): MachineTools {
                 id: memo.id,
                 command: input.command,
                 cwd: input.cwd ?? null,
+                env,
                 timeoutMs,
               },
               {
@@ -740,7 +785,7 @@ export function createMachineTools(args: MachineToolsArgs): MachineTools {
               "dropped",
               read.startError !== null
                 ? `It could not be started: ${read.startError}`
-                : exitLine(read),
+                : exitLine(read, timeoutMs),
             );
           }
           if (read.startError !== null) {
@@ -752,16 +797,18 @@ export function createMachineTools(args: MachineToolsArgs): MachineTools {
               details: { machine: memo.machineName, cwd: read.cwd },
             };
           }
+          const line = exitLine(read, timeoutMs);
           return {
-            output: text(
-              `${output}${output.length === 0 || output.endsWith("\n") ? "" : "\n"}${exitLine(read)}`,
-            ),
+            output: text(`${onOwnLine(output)}${line}`),
             structuredOutput: {
               exitCode: read.exitCode,
-              output,
+              output:
+                failed(read) || read.truncated
+                  ? `${onOwnLine(output)}[${line}]\n`
+                  : output,
               timedOut: read.timedOut,
             },
-            isError: read.timedOut || read.killed || read.exitCode !== 0,
+            isError: failed(read),
             details: {
               machine: memo.machineName,
               cwd: read.cwd,
@@ -798,13 +845,22 @@ export function createMachineTools(args: MachineToolsArgs): MachineTools {
   });
   const read = defineTool<typeof readParameters>({
     name: "read",
-    description: "Read a text file on a machine.",
+    description: `Read a file on a machine. A text file gives its text. A picture (PNG, JPEG, GIF or WebP, told by its bytes) is shown to you as an image, made smaller on the machine to what you can see, with a note on how it was changed; in a script it is shown after the script's output, at most ${PICTURES_PER_MESSAGE} a script, and the script gets the note as \`content\` and the file's type, size and whether it was shown as \`picture\`, never its bytes.`,
     parameters: readParameters,
     replay: "safe",
     structuredOutputSchema: obj({
       path: str(),
       content: str(),
       truncated: bool(),
+      picture: opt(
+        obj({
+          mimeType: str(),
+          width: nullable(int()),
+          height: nullable(int()),
+          bytes: int(),
+          shown: bool(),
+        }),
+      ),
     }),
     execute: async (input, api, context): Promise<ToolExecutionResult> => {
       const work = await workMemo(
@@ -819,12 +875,13 @@ export function createMachineTools(args: MachineToolsArgs): MachineTools {
       }
       const { memo, first } = work;
       const signal = context.abortSignal;
+      const sight = await sightOf(api, context);
       let result;
       try {
         result = await reach(memo.machineName, signal, waitFor(first), () =>
           client.call(
             "read",
-            { path: input.path },
+            { path: input.path, picture: sight.sees ? sight.limits : null },
             { hostId: memo.machineId, signal, timeoutMs: FILE_CALL_TIMEOUT_MS },
           ),
         );
@@ -846,6 +903,14 @@ export function createMachineTools(args: MachineToolsArgs): MachineTools {
           isError: true,
           details: { machine: memo.machineName, path: input.path },
         };
+      }
+      if (result.status === "picture") {
+        return pictureResult({
+          picture: result,
+          machineName: memo.machineName,
+          sight,
+          nested: api.callId.includes("/"),
+        });
       }
       return {
         output: text(

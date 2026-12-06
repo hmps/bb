@@ -18,6 +18,7 @@ import { Computers } from "./page/Computers.tsx";
 import { Pair } from "./page/Pair.tsx";
 import { pairingCode } from "./code.ts";
 import { pairingCodeOf } from "./page/words.ts";
+import "./page/machines.css";
 
 const bb = await connect();
 const machines = bb.api<MachinesApi>("app.bb.machines");
@@ -38,9 +39,10 @@ function Machines() {
   };
   // For their names and the share dialog. Until the first answer (or if none comes), nobody: a
   // name is then said as "Someone no longer here".
-  const members = useMembers().data ?? [];
+  const people = useMembers();
+  const members = people.data ?? [];
   const page = pageOf(address);
-  const title = page === "computers" ? "Computers" : "Connect a computer";
+  const title = page === "computers" ? "Machines" : "Connect a computer";
   useEffect(() => session.setTitle(title), [session, title]);
   return (
     <UiProvider mode={useTheme()}>
@@ -50,6 +52,9 @@ function Machines() {
             machines={machines}
             me={session.me}
             members={members}
+            membersRead={
+              people.data !== undefined || people.error !== undefined
+            }
             pair={(code) =>
               go(`/pair?code=${encodeURIComponent(pairingCode(code))}`)
             }

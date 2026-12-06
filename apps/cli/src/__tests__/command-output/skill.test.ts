@@ -431,6 +431,13 @@ describe("bb skill commands", () => {
       status: "connected",
       machineProviderId: null,
       ownerThreadId: null,
+      kind: null,
+      os: null,
+      model: null,
+      detectedKind: null,
+      kindOverride: null,
+      notifyWhenOffline: null,
+      warnWhenOffline: true,
       lifecycle: {
         phase: "active",
         suspendedAt: null,

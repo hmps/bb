@@ -33,6 +33,8 @@ import type {
   JsonValue,
   EnvironmentStatus,
   FaviconColorPreference,
+  HostOs,
+  MachineKind,
   PendingInteractionStatus,
   PermissionMode,
   PromptHistoryScope,
@@ -47,6 +49,7 @@ import type {
   TerminalSessionCloseReason,
   TerminalSessionStatus,
   ThreadDynamicContextFileStatus,
+  ThreadEnvironmentLinkOrigin,
   ThreadSearchSourceKind,
   ThreadEventItemType,
   ThreadEventScopeKind,
@@ -178,6 +181,11 @@ export const hosts = sqliteTable(
     destroyedAt: integer("destroyed_at"),
     lastSeenAt: integer("last_seen_at"),
     lastRejectedProtocolVersion: integer("last_rejected_protocol_version"),
+    machineKind: text("machine_kind").$type<MachineKind>(),
+    os: text("os", { mode: "json" }).$type<HostOs>(),
+    machineModel: text("machine_model"),
+    machineKindOverride: text("machine_kind_override").$type<MachineKind>(),
+    notifyWhenOffline: integer("notify_when_offline", { mode: "boolean" }),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
   },
@@ -890,6 +898,24 @@ export const threadPurges = sqliteTable(
     startedAt: integer("started_at"),
   },
   (table) => [index("thread_purges_requested_idx").on(table.requestedAt)],
+);
+
+export const threadEnvironmentLinks = sqliteTable(
+  "thread_environment_links",
+  {
+    threadId: text("thread_id")
+      .notNull()
+      .references(() => threads.id, { onDelete: "cascade" }),
+    environmentId: text("environment_id")
+      .notNull()
+      .references(() => environments.id, { onDelete: "cascade" }),
+    origin: text("origin").$type<ThreadEnvironmentLinkOrigin>().notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.threadId, table.environmentId] }),
+    index("thread_environment_links_environment_idx").on(table.environmentId),
+  ],
 );
 
 export const threadTabs = sqliteTable("thread_tabs", {

@@ -105,6 +105,11 @@
     "icon": "Brain"
   },
   {
+    "id": "bb--skills",
+    "name": "Skills",
+    "icon": "Zap"
+  },
+  {
     "id": "navigation",
     "name": "Navigation",
     "icon": "PanelLeft"

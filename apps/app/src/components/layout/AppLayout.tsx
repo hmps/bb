@@ -30,12 +30,7 @@ import {
 } from "@/components/thread/ThreadTitleMentions";
 import { CommandPalette } from "@/components/commands/CommandPalette";
 import { NotificationCenter } from "@/components/notifications/NotificationCenter";
-import {
-  resolvePluginsWorkspaceHeaderMeta,
-  resolveSkillsWorkspaceHeaderMeta,
-  resolveToolsSection,
-  type ToolsSectionId,
-} from "@/components/tools/tools-navigation";
+import { resolvePluginsWorkspaceHeaderMeta } from "@/components/tools/tools-navigation";
 import { AppBreadcrumbs } from "./AppBreadcrumbs";
 import { PageTitleHeader } from "./PageTitleHeader";
 import {
@@ -338,7 +333,6 @@ const routeTitles: Record<string, { title: string }> = {
   "/": { title: "bb" },
   "/settings": { title: "Settings" },
   "/automations": { title: "Automations" },
-  "/skills": { title: "Skills" },
 };
 
 function resolveRouteTitle(pathname: string): { title: string } | undefined {
@@ -349,7 +343,7 @@ function resolveRouteTitle(pathname: string): { title: string } | undefined {
 }
 
 interface AppHeaderProps {
-  resourceSection: ToolsSectionId | null;
+  isPluginsWorkspace: boolean;
   usesProjectChromeStyle: boolean;
   usesDesktopChrome: boolean;
   projectId?: string;
@@ -364,7 +358,7 @@ interface AppHeaderProps {
 }
 
 function AppHeader({
-  resourceSection,
+  isPluginsWorkspace,
   usesProjectChromeStyle,
   usesDesktopChrome,
   projectId,
@@ -385,15 +379,12 @@ function AppHeader({
 
   const hasCenterContent = Boolean(headerBreadcrumbs) || Boolean(headerTitle);
 
-  const center = resourceSection ? (
+  const center = isPluginsWorkspace ? (
     <PageTitleHeader
       icon={
-        <Icon
-          name={resourceSection === "plugins" ? "Plug02" : "Zap"}
-          className="size-4 shrink-0 text-muted-foreground"
-        />
+        <Icon name="Plug02" className="size-4 shrink-0 text-muted-foreground" />
       }
-      title={resourceSection === "plugins" ? "Plugins" : "Skills"}
+      title="Plugins"
       value={pageTitle}
     />
   ) : headerBreadcrumbs ? (
@@ -627,9 +618,10 @@ function AppLayoutContent({ children }: AppLayoutProps) {
     : threadId
       ? `Thread ${threadId.slice(0, 8)}`
       : "Thread";
-  const resourceWorkspaceHeaderMeta =
-    resolvePluginsWorkspaceHeaderMeta(location.pathname, location.search) ??
-    resolveSkillsWorkspaceHeaderMeta(location.pathname);
+  const resourceWorkspaceHeaderMeta = resolvePluginsWorkspaceHeaderMeta(
+    location.pathname,
+    location.search,
+  );
   const meta =
     resourceWorkspaceHeaderMeta?.kind === "section-title"
       ? { title: resourceWorkspaceHeaderMeta.title }
@@ -844,11 +836,7 @@ function AppLayoutContent({ children }: AppLayoutProps) {
                 >
                   {showHeader ? (
                     <AppHeader
-                      resourceSection={
-                        resourceWorkspaceHeaderMeta
-                          ? resolveToolsSection(location.pathname)
-                          : null
-                      }
+                      isPluginsWorkspace={resourceWorkspaceHeaderMeta !== null}
                       usesDesktopChrome={usesDesktopChrome}
                       usesProjectChromeStyle={isRootView || isArchivedView}
                       projectId={projectId}

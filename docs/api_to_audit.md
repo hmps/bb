@@ -14,6 +14,20 @@ question.
 [provider-bridge-protocol.md](provider-bridge-protocol.md). An entry without
 a "Docs:" line has no owning doc, so it keeps the essential contract itself.
 
+## Navigation panel query (`experimental_search`)
+
+`BbNavigate.toPluginPanel(path, { subPath, experimental_search, replace })`
+takes a serialized URLSearchParams string with or without its leading `?`.
+Navigation pushes by default, replaces on request and clears the query when
+omitted. The panel body and its page-title hook receive
+`PluginNavPanelProps.experimental_search` for that pane, with its leading `?` or undefined when absent. Panel
+identity and the percent-encoded `subPath` are independent of the query.
+No bundled plugin uses it now: Marketplace, its first user, moved back into core.
+
+Docs: `frontend-core-slots.md`, Plugin Guide → Full-page panels. Before
+stabilization, review query encoding, history and split focus restoration, and
+whether header/sidebar/tab consumers need the same pane-scoped value.
+
 ## Host paths (`@get-bb/plugin-sdk`)
 
 `experimental_normalizeHostPath(path)`,
@@ -905,7 +919,8 @@ Registers one resolver per provider per plugin that returns up to 32
 environment entries for each session and turn, and for model catalog listing
 with a `null` thread and project. Each entry is a literal or a
 server-relative path the host expands. Conflicts resolve in plugin load
-order, and the values override the shell environment.
+order, and the values override the shell environment. `provider.env-resolved`
+events leave values out unless an entry sets `recordValue: true`.
 
 Docs: `providers.md`.
 
@@ -922,6 +937,9 @@ Docs: `providers.md`.
    stable machine-readable purpose beside it.
 6. Decide whether the context and entry types should stabilize with the method
    or remain experimental for a longer compatibility window.
+7. Confirm `recordValue` should stay a per-entry opt-in that defaults to
+   leaving the value out, and whether a `serverPath` value's server URL
+   belongs in the recorded value.
 
 ## Compatibility windows
 
@@ -1762,6 +1780,43 @@ Docs: `backend-sdk.md`.
    about 15 community plugins (amrtawfik160/bb-plugin-firstmate,
    cristoslc/bb-plugin-focus-board, gpambrozio/bb-plugins among them).
 
+## `bb.sdk.threads.experimental_environments`
+
+A thread can work in more environments than the one it runs in, and one
+environment can be worked in by many threads. `list({ threadId })`
+(`GET /threads/:id/environments`) returns
+`{ environments: { environmentId, origin: "made" | "attached", linkedAt }[] }`
+in the order of `workEnvironmentIds`. `attach({ threadId, environmentId })`
+(`POST /threads/:id/environments`) links an environment the thread did not
+make, such as a worktree another thread runs in or the project's checkout;
+the environment may belong to another project, as one the thread makes may.
+It is refused with a 409 for a destroyed environment, one being removed, one
+still being prepared for a thread (stopping that thread discards it), one a
+plugin holds, the environment the thread runs in, and for an archived thread.
+`detach({ threadId, environmentId })`
+(`DELETE /threads/:id/environments/:environmentId`) removes the link and
+nothing else. Attach and detach are idempotent and resolve to the thread's
+links.
+
+Links are what automatic cleanup counts: an environment bb manages is kept
+while any thread that is neither archived nor deleted (or is still running a
+turn) links it, on top of the threads that run in it and a user or plugin
+hold. Archiving one of several linking threads changes nothing; archiving or
+detaching the last one starts the provider's grace period, and an unarchive or
+attach inside it keeps the environment. An ephemeral machine is kept the same
+way while a thread links an environment on it. `environments.delete` still
+removes a linked environment that no thread runs in.
+
+Questions for the audit: whether the area should be
+`threads.environments` once stable; whether `attach` should be limited to
+the thread's project (creation is not, so attach is not either); and whether
+`detach` of the last link should offer to remove the environment at once
+rather than after the grace period.
+
+Core callers: `bb thread env list|attach|detach`; the thread response's
+`workEnvironmentIds`; `terminals.create` with a thread target, which accepts
+any linked environment.
+
 ## `bb.sdk.threads.experimental_backgroundTasks`
 
 `list({ threadId })` (`GET /threads/:id/background-tasks`) returns
@@ -2487,6 +2542,17 @@ Docs: `frontend-hooks-and-ui.md`.
 4. Decide whether a nav panel should also declare a default terminal scope so
    the native "+ Terminal" button follows the page's worktree.
 
+## Installed plugin management (`BbNavigate.experimental_toPluginManagement`)
+
+`experimental_toPluginManagement(pluginId)` opens the host's management page
+for the given installed plugin, not the calling plugin's settings form or a
+marketplace listing. It takes an installed id, rejects malformed ids, and
+does not query the installed list or change plugin state. The SDK bridge and
+core's installed list share `openPluginManagement`, which uses the installed
+detail route builder. Docs: `frontend-navigation.md`. Before stabilizing,
+check whether callers need an href for ordinary anchor behavior or a result
+when an installation disappears between rendering and clicking.
+
 ## Thread, message and settings locations (`BbNavigate.experimental_toSettings`, `BbNavigate.experimental_threadHref`, `BbNavigate.experimental_settingsHref`, and `ExperimentalMessageMetadataContext.messageSeq`)
 
 `toThread(threadId, { messageSeq })` opens the thread's message link,
@@ -2630,7 +2696,7 @@ Docs: `backend-foundation.md`, `testing.md`.
     `experimental_declaredIconNames` options, the `experimental_hostRpcCalls`
     inspection list, the `experimental_emitHostWorkerExit` and
     `experimental_emitHostSignal` drivers, and `experimental_watchRpc(method,
-read)`, which runs a method's `experimental_whileWatched` producer as a
+    read)`, which runs a method's `experimental_whileWatched` producer as a
     client watch would and returns the unwatch function; plugin disposal aborts
     the watches still running, as the real host does. The Git plugin's server
     tests use it to check that ended turns cost nothing while no environment is
@@ -3021,7 +3087,7 @@ Docs: `providers.md`, [provider-plugin-api.md](provider-plugin-api.md) §1–2.
    be pruned on write.
 2. **Icon URL shape.** A path or declared icon is snapshotted at registration
    and served from `/api/v1/system/providers/<id>/logo` (with `?h=<icon
-hash>` when the icon has one); a host glyph name
+   hash>` when the icon has one); a host glyph name
    yields a null `logoUrl` and no server-side resolution. Decide whether the
    host should resolve declared glyph names for providers the way it does for
    plugin branding, and decide the logo route's cache policy, before either
@@ -3696,7 +3762,15 @@ server hands it to dispatch hooks as `experimental_submission`. The New thread
 screen submits the same `NewThreadRequest` type (`RootComposeView`), so core
 and plugins share one declared request. Conductor's `NewChatPage` forwards it
 to `spawn`; community embedders that rebuild the request field by field drop
-it and turn "Save draft" into an ordinary send.
+it and turn "Save draft" into an ordinary send. For a provider that runs in
+the bb server (`placement: "server"`) the request's `environment` is what
+the user picked in the environment picker, sent as a hint, or
+`project-default` when nothing is picked or the project picker says "Agent
+chooses" (its no-project option, renamed for such a provider):
+`threads.spawn` makes or reuses nothing for it and tells the agent once, with
+the first message, in a sentence the thread does not show. An embedder that
+forwards `environment` as it does for any provider carries the hint with no
+change.
 
 **Core callers.** The New thread screen (`RootComposeView`) renders the same
 `apps/app/src/components/promptbox/NewThreadComposer.tsx`;
@@ -4328,7 +4402,7 @@ Docs: `frontend-thread-list.md`.
 Requires SDK 0.6.190.
 
 - **Surface:** `PluginSdkApp.experimental_useThread(threadId): ExperimentalThreadState`, `ExperimentalThreadState` and `ExperimentalThread`.
-- **Behavior:** one thread by id. `ExperimentalThreadState` is `{ status: "loading" | "notFound" | "error", thread: null }` or `{ status: "ready", thread }`. A thread the sidebar's per-thread entry store holds (`useSidebarThreadEntry`, `apps/app/src/lib/sidebar-thread-entries.ts`) is ready at once with no request, and the component re-renders only when that thread's entry changes. Any other thread (archived, unloaded, or before the sidebar's first load) is read with the thread query behind `useSdk().threads.get` (`useThread`), then kept current by its realtime subscription. A 404 from that read, which covers unknown ids, deleted threads and threads in deleted projects, is `notFound`, also when the query still holds the thread's earlier data, as it does after a watched thread is deleted. Thread data with a non-null `deletedAt` from either source is `notFound` too. Any other failure with no data is `error`. A held thread that leaves the store (archived, for example) keeps its last held value as `ready` until the fetch answers, so the state goes ready to ready rather than through `loading`; that memory lives in the component's own store subscription (`useTrackedSidebarEntry`). An empty id is `notFound` with no request. `ExperimentalThread` is the domain `ThreadWithRuntime`: the fields `threads.get` returns without `activeBackgroundAgentCount`, `canRestoreEnvironment`, `canEditMessages`, `canSpawnChild` and `queuedMessageCount`, which only that request computes. Both sources are projected onto exactly those fields, so a held and a fetched thread have the same shape. The shape follows `threads.get` rather than `PluginSidebarThread`: it carries `deletedAt` and none of the row-only fields (`indicator`, `indicatorLabel`, `activity`, `queuedWork`, `hasPendingInteraction`, `pinSortKey`, the flattened `environment*` fields). `runtime.failure` (SDK 0.6.205) is `"provisioning"` while the thread is in `error` because its environment setup failed, null otherwise: the server stores it in `threads.failure_kind`, written only by the lifecycle write path (`writeThreadLifecycleStateInTransaction`, `packages/db/src/data/thread-run-state.ts`) when `provisioning.failed` applies and cleared on every other status move, and fills it in the runtime builders (`apps/server/src/services/threads/thread-runtime-display.ts`) for `threads.get`, sidebar entries and status-change realtime. A lost start, a refused start command, `provider.failed` before start and a deleted environment row leave it null (`apps/server/test/services/threads/lifecycle-failure-kind.test.ts`).
+- **Behavior:** one thread by id. `ExperimentalThreadState` is `{ status: "loading" | "notFound" | "error", thread: null }` or `{ status: "ready", thread }`. A thread the sidebar's per-thread entry store holds (`useSidebarThreadEntry`, `apps/app/src/lib/sidebar-thread-entries.ts`) is ready at once with no request, and the component re-renders only when that thread's entry changes. Any other thread (archived, unloaded, or before the sidebar's first load) is read with the thread query behind `useSdk().threads.get` (`useThread`), then kept current by its realtime subscription. A 404 from that read, which covers unknown ids, deleted threads and threads in deleted projects, is `notFound`, also when the query still holds the thread's earlier data, as it does after a watched thread is deleted. Thread data with a non-null `deletedAt` from either source is `notFound` too. Any other failure with no data is `error`. A held thread that leaves the store (archived, for example) keeps its last held value as `ready` until the fetch answers, so the state goes ready to ready rather than through `loading`; that memory lives in the component's own store subscription (`useTrackedSidebarEntry`). An empty id is `notFound` with no request. `ExperimentalThread` is the domain `ThreadWithRuntime`: the fields `threads.get` returns without `activeBackgroundAgentCount`, `canRestoreEnvironment`, `canEditMessages`, `canSpawnChild` and `queuedMessageCount`, which only that request computes. Since SDK 0.6.233 it also carries `workEnvironmentIds`, the environments the thread made or had attached (ready ones first, then the newest; several threads can name the same one): a thread whose agent runs on the bb server has a null `environmentId` and works in these. Both sources are projected onto exactly those fields, so a held and a fetched thread have the same shape. The shape follows `threads.get` rather than `PluginSidebarThread`: it carries `deletedAt` and none of the row-only fields (`indicator`, `indicatorLabel`, `activity`, `queuedWork`, `hasPendingInteraction`, `pinSortKey`, the flattened `environment*` fields). `runtime.failure` (SDK 0.6.205) is `"provisioning"` while the thread is in `error` because its environment setup failed, null otherwise: the server stores it in `threads.failure_kind`, written only by the lifecycle write path (`writeThreadLifecycleStateInTransaction`, `packages/db/src/data/thread-run-state.ts`) when `provisioning.failed` applies and cleared on every other status move, and fills it in the runtime builders (`apps/server/src/services/threads/thread-runtime-display.ts`) for `threads.get`, sidebar entries and status-change realtime. A lost start, a refused start command, `provider.failed` before start and a deleted environment row leave it null (`apps/server/test/services/threads/lifecycle-failure-kind.test.ts`).
 - **Core callers:** `useThreadState` (`apps/app/src/lib/thread-state.ts`) is the one implementation behind the SDK member, and the core binding (`apps/app/src/lib/core-plugin-sdk-app.ts`) serves it to core contributions. Core's parent thread contribution (`apps/app/src/core-contributions/parent-thread.tsx`) imports `experimental_useThread` from `@get-bb/plugin-sdk/app` for the current thread and for its parent or fork source, and has no fetch or fallback of its own. It feeds the parent-thread item's banner part (summary, details and `useVisible`, in the writable and read-only banners) and card row. Core's Info rows (`apps/app/src/core-contributions/thread-info.tsx` and `thread-info/parent-row.tsx`) read the thread, its parent and `runtime.failure` through it. Tests: `thread-state.test.tsx` (a held thread: no request, re-renders only for itself against a whole-list subscriber; a fetched thread has a held one's shape; 404 against other failures; a fetched thread deleted while watched; data carrying `deletedAt`; a held thread leaving the store stays `ready` until its fetch answers; empty id), and `ThreadPromptContextBanner.test.tsx` (a parent the sidebar lacks shows nothing while it loads and stays hidden once it reads as archived; an archived thread's parent is read through the fetch).
 - **Plugin callers:** none in-repo. Community plugins that run `threads.find((t) => t.id === id)` over `experimental_useSidebarThreads()` for one thread, such as work-map and attention-sidebar, can migrate.
 - **Stabilization:** decide whether `ready` should also carry the five request-only fields, which would mean a request for held threads too; whether boards need a batched form (`ids[]`); and whether `error` should expose the failure. Then rename project-wide and remove this entry.
@@ -4477,8 +4551,8 @@ Docs: `frontend-registration.md`, `frontend-components.md`.
 Requires SDK 0.6.205.
 
 - **Surface:** `PluginSdkApp.experimental_useEnvironment(environmentId): ExperimentalEnvironmentState`, `ExperimentalEnvironmentState`, `ExperimentalEnvironment`, `ExperimentalEnvironmentHost`; and `useSdk().hosts.get({ hostId, includeRemoved: true })` (`GET /api/v1/hosts/:id?includeRemoved=true`).
-- **Behavior:** one environment by id, with `experimental_useThread`'s states: `loading`, `ready` with `environment`, `notFound` (404 or empty id, no request), `error`. `ExperimentalEnvironment` is what `useSdk().environments.get` returns plus `label` and `host`. It reads the environment query the thread view uses (`useEnvironment`, kept current by its realtime subscription), the machine list (`useHosts`), the environment and machine provider catalogs and the local daemon's host id, so an environment bb already shows costs no request. `label` is bb's own environment label, computed with `formatEnvironmentDisplay` and `getEnvironmentWorkspaceInfoDisplay`, the functions the composer's environment chrome uses. `host` is `{ id, name, connected, local, named, machineProvider }`: `named` carries core's rule for when the Machine row shows (more than one persistent machine, a non-persistent machine, or a host lifecycle other than `active`), and `machineProvider` is the icon record `experimental_ProviderIcon` takes, null for a machine the user enrolled. For a removed machine the list no longer holds, the hook reads its name once with `hosts.get({ includeRemoved: true })`, which returns a removed machine disconnected instead of 404; `host` is null while bb has no record.
-- **Core callers:** `useEnvironmentState` (`apps/app/src/lib/environment-state.ts`) is the one implementation. Core's Environment, Machine and Directory Info rows (`apps/app/src/core-contributions/thread-info/environment-row.tsx`, `directory-row.tsx`) and the Thread storage section's connected-machine gate read it. Tests: `ThreadInfo.test.tsx` (label and Machine row with two machines and an offline one; a removed machine named through the removed-host read), `apps/server/test` hosts route test for `includeRemoved`.
+- **Behavior:** one environment by id, with `experimental_useThread`'s states: `loading`, `ready` with `environment`, `notFound` (404 or empty id, no request), `error`. `ExperimentalEnvironment` is what `useSdk().environments.get` returns plus `label`, `workspaceTag`, `unavailableLabel` and `host`. It reads the environment query the thread view uses (`useEnvironment`, kept current by its realtime subscription), the machine list (`useHosts`), the environment and machine provider catalogs and the local daemon's host id, so an environment bb already shows costs no request. `label` is bb's own environment label, computed with `formatEnvironmentDisplay` and `getEnvironmentWorkspaceInfoDisplay`, the functions the composer's environment chrome uses. `workspaceTag` (SDK 0.6.233) is the short name bb uses to tell one of a thread's working copies from another: `repo/branch` from the folder and branch, with `machine:` in front when `host.named`, and the environment's name or id before it has a path (`formatWorkspaceTag`, `apps/app/src/lib/workspace-tag.ts`). `unavailableLabel` (SDK 0.6.233) is bb's word for why the working copy cannot be used right now, null when it is ready on a connected, running machine: "Setting up", "Failed" or "Removed" for the environment, else the machine's "Paused", "Pausing", "Resuming", "Removing", "Cleanup failed" (`machinePhaseLabel`), "Machine removed" or "Offline" (`environmentUnavailableLabel`, `apps/app/src/lib/environment-availability.ts`). The server already refuses a plugin's host read from a machine that is not active and never resumes one for it (`assertHostActiveForRead`, `apps/server/src/services/hosts/online-rpc.ts`; `apps/server/test/app/thread-work-environments.test.ts`), so the label is not a safety rule: it lets a view that shows several working copies, as the Git Diff tab does for a thread's worktrees, name the state instead of sending a request that will be refused. Audit whether the label should come from the server, which knows both the environment and its machine. `host` is `{ id, name, connected, local, named, machineProvider }`: `named` carries core's rule for when the Machine row shows (more than one persistent machine, a non-persistent machine, or a host lifecycle other than `active`), and `machineProvider` is the icon record `experimental_ProviderIcon` takes, null for a machine the user enrolled. For a removed machine the list no longer holds, the hook reads its name once with `hosts.get({ includeRemoved: true })`, which returns a removed machine disconnected instead of 404; `host` is null while bb has no record.
+- **Core callers:** `useEnvironmentState` (`apps/app/src/lib/environment-state.ts`) is the one implementation. Core's Environment, Machine and Directory Info rows (`apps/app/src/core-contributions/thread-info/environment-row.tsx`, `directory-row.tsx`) and the Thread storage section's connected-machine gate read it. Core's Worktrees section, in the thread context card and the Info tab (`thread-info/work-environments.tsx`), reads `experimental_useThread(threadId).thread.workEnvironmentIds` and then each environment's `workspaceTag` and `unavailableLabel` through it, and the bundled Git plugin's Diff tab names the worktrees in its selector with `workspaceTag` and reads none whose `unavailableLabel` is set (`work-environments.test.tsx`, `environment-availability.test.ts`, `plugins/git/ui/diff/DiffTab.test.tsx`). Tests: `ThreadInfo.test.tsx` (label and Machine row with two machines and an offline one; a removed machine named through the removed-host read), `apps/server/test` hosts route test for `includeRemoved`.
 - **Plugin callers:** none in-repo. 14 community folders call `useSdk().environments.*` in the app and about 10 call `hosts.*`, as one-shot fetches with no refresh (SergeyGavrilov/bb-diff-tree `use-changes.ts`, wy3z/bb-cursor-suite agent-pills `store.ts`).
 - **Stabilization:** decide whether `label` should stay a host-computed string or become structured (lifecycle, provider, locality); whether `named` belongs on the host or with the caller; and whether other surfaces (composer chrome, sidebar groups) should read this hook. Then rename project-wide and remove this entry.
 
@@ -5058,7 +5132,7 @@ Requires SDK 0.6.178.
 
 - **Surface:** `experimental_makeActionContext(overrides?: Partial<ExperimentalPluginActionContext>): ExperimentalActionContextFixture`,
   a complete `ExperimentalPluginActionContext` plus `calls:
-ExperimentalActionContextCall[]` (`{ member, args }`). Defaults record each
+  ExperimentalActionContextCall[]` (`{ member, args }`). Defaults record each
   call: `threadRequests` methods resolve, `composer` is null, `navigate` methods return
   false except `experimental_threadHref` and `experimental_settingsHref`,
   which return the test harness's paths (`/threads/<id>#msg=<seq>`,
@@ -5437,12 +5511,19 @@ still hydrate it. `detail-limit` means that read exceeded its byte budget.
 ## Document Markdown (`MarkdownProps.experimental_document`)
 
 The Markdown component accepts explicit `{ target, rootPath, threadId }`
-document context. `target` is a workspace or thread-storage live-file
-identity, and `rootPath` is its resolved root. Relative links and images
-resolve from the document's directory within that root. Thread-storage targets
-must name the same thread. Malformed context never falls back to the ambient
-workspace. Omitting it keeps message routing.
+document context. For a workspace or thread-storage target, pass its resolved
+root and a thread id. Relative links and images resolve from the document's
+directory within that root. Thread-storage targets must name the same thread.
 
+For a host document such as an installed skill, pass `threadId: null`, the
+skill directory as `rootPath`, and `target: { kind: "host", hostId, path }`
+with the absolute path of the selected document inside that directory. Only
+image paths lexically inside the root are rewritten to host file URLs. This
+is a routing rule, not a filesystem access grant. bb does not install a
+local-file link opener or route other media to that host. Malformed context
+never falls back to the ambient workspace. Omitting context keeps message routing.
+
+Docs: `frontend-components.md`, Plugin Guide → Host components.
 Stabilize after plugin consumers verify nested paths, source identity, missing
 files, containment and line locations.
 
@@ -5796,6 +5877,23 @@ same thread (or standing, with `hold: "user"`), and clones the project there
 when the provider needs its checkout. `wait: true` resolves when the
 environment is ready. `environments.list({ heldBy: "thread:<threadId>" })`
 lists what a thread holds.
+
+A thread that makes an environment is also linked to it (a row of
+`thread_environment_links` with origin `made`), and
+`threads.experimental_environments` links others (see its own section).
+`workEnvironmentIds` on the thread response and on each thread list entry
+names the environments the thread links that are not destroyed, leaving out
+the one it runs in, ready ones first and the newest first within each, and is
+empty for a thread that links none. `environmentId` stays the one the thread
+runs in. A change to the list, or to the state of an environment in it,
+reaches the subscribers of every thread that links it as the
+`environment-changed` thread change. `heldBy` still says who made the
+environment; the links say which threads show it and keep it from automatic
+cleanup. `terminals.create` takes
+`{ kind: "thread", threadId, environmentId }` to open the thread's terminal in
+one of them (`bb terminal create --thread <id> --environment <id>`); without
+`environmentId` a thread that runs in none gets its only work environment, and
+one that links several is refused until it names one.
 
 Core callers: the bundled bb harness plugin passes the calling thread as
 `ownerThreadId` and as the `thread` holder when a script names neither, fills
@@ -6772,3 +6870,50 @@ roots retain their manual order. Other sort modes retain their existing behavior
 Before stabilizing, confirm that durable status transitions are the right
 activity boundary for sidebar consumers, whether background activity should be
 represented separately, and whether the legacy-zero sentinel should remain.
+
+## Machine icons (`experimental_machineIconName`, `PluginSidebarThread.host.experimental_icon`, `ExperimentalEnvironmentHost.icon`)
+
+`experimental_machineIconName({ kind, os })` (`@get-bb/plugin-sdk` and
+`@get-bb/plugin-sdk/app`) is a pure function that names a machine's icon as
+`machine:<kind|unknown>[:<mark>]`. The kind is the host's effective kind
+(laptop, desktop, server or cloud); the mark comes from the host's OS:
+`apple`, `windows`, a Linux distribution's own mark chosen by os-release
+`ID` then `ID_LIKE`, else Tux, and none for an unknown OS.
+`experimental_Icon` and every host icon field draw these names as the kind
+glyph with the brand mark in a cut-out corner. The sidebar DTO's
+`host.experimental_icon` and the environment hook's `host.icon` carry the
+resolved name so plugins need not look the host up.
+
+Docs: `frontend-components.md` (Shared app and provider icons),
+`frontend-thread-list.md`.
+
+Core caller: the bundled Thread list plugin draws the machine icon for
+environments with no environment provider.
+
+Before stabilization, decide whether the string name is the right contract
+or plugins want a component with `kind` and `mark` props, whether the set
+of marks is public (adding one changes names plugins may have stored), and
+whether `experimental_hosts` entries should carry the icon too.
+
+## Machine type and offline warning (`Host` fields, `hosts.update`)
+
+`Host` carries what a machine's daemon detected, `os` (family, os-release
+`id`/`idLike`, name, version) and `model`, and its type: `detectedKind`
+(laptop, desktop, server or cloud; cloud for any machine a provider created),
+the user's `kindOverride`, and `kind`, the type in effect. `notifyWhenOffline`
+is the user's offline-warning choice (null follows the default) and
+`warnWhenOffline` the value in effect, which the server fills: off for laptops,
+on otherwise. `hosts.update({ hostId, kindOverride?, notifyWhenOffline? })`
+sets either (null clears it); `name` is now optional, and at least one field is
+required. `bb machine set --kind --warn-when-offline` is the CLI.
+
+Docs: `bb guide machines` (`packages/templates/src/templates/bb-guide-machines.md`).
+
+Core callers: Settings → Machines → a machine, the sidebar's machine warning
+and Settings → Machines' warning banner (`machineAttentionIssue`), and every
+machine icon.
+
+Before stabilization, decide whether the classification rules (chassis, battery,
+graphical session) belong to the server or should be a provider hook, whether
+`os` should name the marketing version (macOS "Tahoe"), and whether other
+attention kinds (cleanup failure) should be muted per machine too.

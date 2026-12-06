@@ -3,7 +3,9 @@
  *
  *   GET    /shell/sign-up?setup=&invitation=   who may sign up now, and `github`: whether one may
  *                                               sign in (and up) with GitHub here
- *   GET    /shell/me                           { me, workspace }
+ *   GET    /shell/me                           { me, workspace, appearance }: appearance is
+ *                                               "light", "dark" or "system" (appearance.ts)
+ *   POST   /shell/appearance  { appearance }   { appearance }: keeps the person's choice
  *   GET    /shell/ways-in                      { password, github, githubOffered }: how one signs
  *                                               in; `github` is { login } or null
  *   DELETE /shell/ways-in/github               disconnects GitHub, unless it is the only way in
@@ -59,6 +61,10 @@ import {
 } from "effect/http";
 import { randomBytes } from "node:crypto";
 import { type App, Apps, usableServers } from "../apps.ts";
+import { appearanceOf, isAppearance, keepAppearance } from "../appearance.ts";
+import { Db } from "../db.ts";
+import { Calls } from "../calls.ts";
+import { boxAppId } from "../box/api.ts";
 import { Installs } from "../installs.ts";
 import { Auth } from "../auth.ts";
 import {
@@ -72,6 +78,7 @@ import {
 import { Keys } from "../keys.ts";
 import { FrontDoor } from "../live/front.ts";
 import { type Member, Members } from "../members.ts";
+import { askEnded, mcpResource, OAuth } from "../oauth.ts";
 import { PersonalTokens } from "../personal-tokens.ts";
 import { originFor, Settings } from "../settings.ts";
 import {
@@ -90,11 +97,14 @@ export const ShellRoutes = HttpRouter.use((router) =>
     const auth = yield* Auth;
     const members = yield* Members;
     const apps = yield* Apps;
+    const calls = yield* Calls;
     const installs = yield* Installs;
     const keys = yield* Keys;
     const settings = yield* Settings;
     const front = yield* FrontDoor;
     const personal = yield* PersonalTokens;
+    const oauth = yield* OAuth;
+    const db = yield* Db;
     const shell = shellRoute(settings);
 
     /** The signed-in member, and the refreshed session cookie to send back if there is one. */
@@ -179,9 +189,50 @@ export const ShellRoutes = HttpRouter.use((router) =>
     );
 
     yield* route("GET", "/shell/me", (member) =>
-      Effect.succeed({ me: view(member), workspace: members.workspace() }),
+      Effect.sync(() => ({
+        me: view(member),
+        workspace: members.workspace(),
+        appearance: appearanceOf(db, member.id),
+      })),
     );
 
+    yield* route("POST", "/shell/appearance", (member, request) =>
+      Effect.gen(function* () {
+        const body = yield* readJson(request);
+        const appearance = isObject(body) ? body["appearance"] : undefined;
+        if (!isAppearance(appearance))
+          return yield* invalidInput(
+            'Send { "appearance": "light" }, "dark" or "system".',
+          );
+        keepAppearance(db, member.id, appearance);
+        return { appearance };
+      }),
+    );
+
+    // No operation, arguments or member supplied by the page. The normal router checks the
+    // member's permission and signs the caller for this one public query.
+    yield* route("POST", "/shell/items/:id", (member, request, sessionId) =>
+      Effect.gen(function* () {
+        const { id } = yield* HttpRouter.params;
+        const app = apps.byId(id ?? "");
+        if (!app?.api || !app.itemQuery)
+          return yield* notFound("This app does not list workspace items.");
+        const result = yield* calls.call(
+          { via: "browser", appId: boxAppId, member, sessionId },
+          app.api.name,
+          app.itemQuery,
+          () =>
+            Effect.succeed({
+              value: {},
+              bytes: new TextEncoder().encode("{}"),
+            }),
+        );
+        yield* signedIn(request);
+        return HttpServerResponse.jsonUnsafe(result.body, {
+          status: result.status,
+        });
+      }),
+    );
     yield* route("GET", "/shell/ways-in", (member) =>
       Effect.sync(() => ({
         ...auth.waysIn(member.id),
@@ -296,6 +347,10 @@ export const ShellRoutes = HttpRouter.use((router) =>
               id: app.id,
               name: app.name,
               ...(app.icon === undefined ? {} : { icon: `/icons/${app.id}` }),
+              ...(app.api?.description
+                ? { description: app.api.description }
+                : {}),
+              ...(app.itemQuery === undefined ? {} : { hasItems: true }),
               version: app.version,
             })),
           version: apps.version(),
@@ -531,6 +586,62 @@ export const ShellRoutes = HttpRouter.use((router) =>
         yield* ownOrigin(request);
         const { id } = yield* HttpRouter.params;
         yield* personal.end(member, id ?? "");
+        return {};
+      }),
+    );
+
+    // An MCP client asking for a grant (oauth.ts): the question on the page `/approve/<id>`, and
+    // the person's answer. A question that was refused (a client this server cannot send the
+    // person back to) is said to anyone, signed in or not: it names nothing of theirs.
+    yield* router.add(
+      "GET",
+      "/shell/approvals/:id",
+      shell((request) =>
+        answer(
+          Effect.gen(function* () {
+            yield* ownOrigin(request);
+            const { id } = yield* HttpRouter.params;
+            const asked = oauth.ask(id ?? "");
+            if (asked === undefined) return yield* notFound(askEnded);
+            if ("refused" in asked) return yield* invalidInput(asked.refused);
+            const { setCookies } = yield* signedIn(request);
+            return withCookies(
+              HttpServerResponse.jsonUnsafe(asked),
+              setCookies,
+            );
+          }),
+        ),
+      ),
+    );
+
+    yield* route("POST", "/shell/approvals/:id", (member, request) =>
+      Effect.gen(function* () {
+        yield* ownOrigin(request);
+        const { id } = yield* HttpRouter.params;
+        const body = yield* readJson(request);
+        const approve = isObject(body) ? body["approve"] : undefined;
+        if (typeof approve !== "boolean")
+          return yield* invalidInput(
+            "approve must be true or false: the person's answer.",
+          );
+        return yield* oauth.answer(id ?? "", member, approve);
+      }),
+    );
+
+    // The MCP clients a person approved (oauth.ts), every member's; as tokens, refused from
+    // another origin even when only reading.
+    yield* route("GET", "/shell/clients", (member, request) =>
+      Effect.gen(function* () {
+        yield* ownOrigin(request);
+        return { clients: oauth.grants(member), mcp: mcpResource(settings) };
+      }),
+    );
+
+    yield* route("DELETE", "/shell/clients/:id", (member, request) =>
+      Effect.gen(function* () {
+        yield* ownOrigin(request);
+        const { id } = yield* HttpRouter.params;
+        yield* oauth.end(member, id ?? "");
         return {};
       }),
     );

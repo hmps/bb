@@ -1,7 +1,7 @@
 /**
  * The box's own MCP server (docs/protocol/2-calls.md, "Over MCP"): `POST /mcp`, taking a token
  * that acts as a person, with three tools made from the catalog. Tested with two real clients,
- * the official SDK's and pi-mcp's (the one Do Code's threads use), and always against what the
+ * the official SDK's and pi-mcp's (the one Agents' threads use), and always against what the
  * HTTP API answers the same token: `GET /api/w/<ws>/apis`, the catalog route, and a call.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -117,7 +117,7 @@ const sdkClient = async (platform: Running, token: string) => {
   return client;
 };
 
-/** pi-mcp's client, as Do Code's connectors open one. */
+/** pi-mcp's client, as Agents' connectors open one. */
 const piClient = async (platform: Running, token: string) => {
   const client = new McpClient({ name: "bb-box-test", version: "1" });
   await client.connect(
@@ -337,7 +337,7 @@ describe("the MCP server", () => {
     ).toEqual({ reset: true });
   });
 
-  test("pi-mcp's client, as Do Code's threads use it: a member is refused a permission she lacks with the sentence, as a tool error", async () => {
+  test("pi-mcp's client, as Agents' threads use it: a member is refused a permission she lacks with the sentence, as a tool error", async () => {
     const { platform, bea, workspace } = await start();
     const token = await tokenFor(platform, bea, workspace, "everywhere");
     const client = await piClient(platform, token);
@@ -519,7 +519,9 @@ describe("the MCP server", () => {
 
     const none = await post(undefined);
     expect(none.status).toBe(401);
-    expect(none.headers.get("www-authenticate")).toBe("Bearer");
+    // Where an MCP client finds how to sign in (mcp-oauth.test.ts has the rest).
+    const metadata = `resource_metadata="${platform.url}/.well-known/oauth-protected-resource/mcp"`;
+    expect(none.headers.get("www-authenticate")).toBe(`Bearer ${metadata}`);
     expect(none.body.error.name).toBe("Unauthenticated");
     await expect(sdkClient(platform, "not-a-token")).rejects.toThrow(
       /Unauthenticated/,
@@ -574,7 +576,9 @@ describe("the MCP server", () => {
     );
     const ended = await post(token);
     expect(ended.status).toBe(401);
-    expect(ended.headers.get("www-authenticate")).toBe("Bearer");
+    expect(ended.headers.get("www-authenticate")).toBe(
+      `Bearer ${metadata}, error="invalid_token", error_description="This token has ended: it was revoked, its hour is up, or the app or the member it was for is gone."`,
+    );
     expect(ended.body.error.message).toBe(
       "This token has ended: it was revoked, its hour is up, or the app or the member it was for is gone.",
     );

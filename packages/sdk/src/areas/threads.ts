@@ -33,6 +33,7 @@ import type {
   ThreadArchiveAllResponse,
   ThreadBackgroundTasksResponse,
   ThreadChildSummaryResponse,
+  ThreadEnvironmentLinksResponse,
   ThreadImportResponse,
   ThreadConversationOutlineResponse,
   ThreadCountGroupBy,
@@ -251,12 +252,14 @@ export type ThreadQueueListResult = ThreadQueuedMessageListResponse;
 export type ThreadTabsResult = ThreadTabsResponse;
 export type ThreadBackgroundTaskListResult = ThreadBackgroundTasksResponse;
 export type ThreadBackgroundTaskStopResult = OperationResponse;
+export type ThreadEnvironmentLinksResult = ThreadEnvironmentLinksResponse;
 export type ThreadTabsUpdateResult = ThreadTabsResponse;
 export type ThreadStorageFilesResult = ThreadStorageFileListResponse;
 export type ThreadStorageLocationResult = ThreadStorageLocationResponse;
 export type ThreadStoragePathsResult = ThreadStoragePathListResponse;
 export type ThreadChildSummaryResult = ThreadChildSummaryResponse;
-export type ThreadDefaultExecutionOptionsResult = ResolvedThreadExecutionOptions | null;
+export type ThreadDefaultExecutionOptionsResult =
+  ResolvedThreadExecutionOptions | null;
 export type ThreadConversationOutlineResult = ThreadConversationOutlineResponse;
 export type ThreadTimelineTurnSummaryDetailsResult =
   TimelineTurnSummaryDetailsResponse;
@@ -454,8 +457,15 @@ export interface ThreadPaneActionArgs {
 }
 
 export interface ThreadEventsListArgs {
+  /** Only events after this `seq`, as a decimal string. */
   afterSeq?: string;
+  /** Only events before this `seq`, as a decimal string. */
   beforeSeq?: string;
+  /**
+   * Page size as a decimal string, `"1"` to `"100"`; `"100"` when left out.
+   * A larger value is refused, not cut down: read further pages with
+   * `afterSeq` or `beforeSeq`.
+   */
   limit?: string;
   order?: "asc" | "desc";
   signal?: AbortSignal;
@@ -472,6 +482,15 @@ export interface ThreadEventWaitArgs {
 }
 
 export interface ThreadTimelineArgs extends ThreadTimelineQuery {
+  /**
+   * With `beforeAnchorId`, the cursor of the page to read: the `anchorSeq`
+   * (as a decimal string) of the `timelinePage.olderCursor` a page read before
+   * returned. The two are given together or not at all, and neither is an
+   * event sequence to choose.
+   */
+  beforeAnchorSeq?: ThreadTimelineQuery["beforeAnchorSeq"];
+  /** The `anchorId` of that same `timelinePage.olderCursor`, unchanged. */
+  beforeAnchorId?: ThreadTimelineQuery["beforeAnchorId"];
   signal?: AbortSignal;
   threadId: string;
 }
@@ -496,6 +515,11 @@ export interface ThreadInteractionListArgs {
 
 export interface ThreadBackgroundTaskTargetArgs {
   itemId: string;
+  threadId: string;
+}
+
+export interface ThreadEnvironmentTargetArgs {
+  environmentId: string;
   threadId: string;
 }
 
@@ -594,6 +618,14 @@ export interface ThreadInteractionsArea {
 }
 
 export interface ThreadEventsArea {
+  /**
+   * A page of the thread's stored events, oldest first unless `order` is
+   * `"desc"`. A page holds at most 100 events: `limit` is a decimal string
+   * from `"1"` to `"100"` (the default), and a larger value is refused. For
+   * more, call again with `afterSeq` set to the `seq` of the last event read,
+   * or `beforeSeq` when reading `"desc"`. `types` keeps only those event
+   * types.
+   */
   list(args: ThreadEventsListArgs): Promise<ThreadEventsListResult>;
   wait(args: ThreadEventWaitArgs): Promise<ThreadEventWaitResult>;
 }
@@ -644,6 +676,41 @@ export interface ThreadBackgroundTasksArea {
   ): Promise<ThreadBackgroundTaskStopResult>;
 }
 
+/**
+ * The environments a thread works in besides the one it runs in: the ones it
+ * made and the ones attached to it. Many threads can link one environment. A
+ * linked environment is listed in the thread's `workEnvironmentIds`, and
+ * automatic cleanup leaves it alone while any thread that links it is neither
+ * archived nor deleted.
+ */
+export interface ThreadEnvironmentsArea {
+  /**
+   * The thread's links, ready environments first and the newest first within
+   * each, with `origin` `"made"` or `"attached"`. Destroyed environments and
+   * the environment the thread runs in are left out.
+   */
+  list(args: ThreadStatusArgs): Promise<ThreadEnvironmentLinksResult>;
+  /**
+   * Link an environment the thread did not make, such as a worktree another
+   * thread runs in. Refused for a destroyed environment, one being removed
+   * or still being prepared, one a plugin holds, the one the thread runs in,
+   * and for an archived thread. Attaching twice changes nothing. Resolves to
+   * the thread's links.
+   */
+  attach(
+    args: ThreadEnvironmentTargetArgs,
+  ): Promise<ThreadEnvironmentLinksResult>;
+  /**
+   * Remove the thread's link and nothing else: the environment stays, and is
+   * cleaned up by the usual rules once nothing keeps it. Detaching an
+   * environment the thread does not link changes nothing. Resolves to the
+   * thread's links.
+   */
+  detach(
+    args: ThreadEnvironmentTargetArgs,
+  ): Promise<ThreadEnvironmentLinksResult>;
+}
+
 export interface ThreadTabsArea {
   get(args: ThreadStatusArgs): Promise<ThreadTabsResult>;
   update(args: ThreadTabsUpdateArgs): Promise<ThreadTabsUpdateResult>;
@@ -667,6 +734,8 @@ export interface ThreadsArea {
   archiveAll(args: ThreadActionArgs): Promise<ThreadArchiveAllResult>;
   /** Experimental: see docs/api_to_audit.md. */
   experimental_backgroundTasks: ThreadBackgroundTasksArea;
+  /** Experimental: see docs/api_to_audit.md. */
+  experimental_environments: ThreadEnvironmentsArea;
   childSummary(args: ThreadStatusArgs): Promise<ThreadChildSummaryResult>;
   compact(args: ThreadActionArgs): Promise<ThreadCompactResult>;
   cancelPlan(args: ThreadActionArgs): Promise<ThreadBannerActionResult>;
@@ -758,6 +827,11 @@ export interface ThreadsArea {
   ): Promise<ThreadPluginMetadataResult>;
   queue: ThreadQueueArea;
   interactions: ThreadInteractionsArea;
+  /**
+   * A page of the threads that match every filter given; `limit`, the page
+   * size, is required. `threadIds` reads up to 200 threads by ID in one call,
+   * which is how to read the status of many threads at once.
+   */
   list(args: ThreadListArgs): Promise<ThreadListResult>;
   listRunning(args?: { signal?: AbortSignal }): Promise<ThreadRunningResult>;
   markRead(args: ThreadActionArgs): Promise<ThreadReadStateResult>;
@@ -793,6 +867,13 @@ export interface ThreadsArea {
   retry(args: ThreadRetryArgs): Promise<ThreadRetryResult>;
   search(args: ThreadSearchArgs): Promise<ThreadSearchResult>;
   send(args: ThreadSendArgs): Promise<ThreadSendResult>;
+  /**
+   * Start a thread with its first message. `environment` says where it
+   * works. A provider that runs in the bb server (`placement: "server"`, such
+   * as bb harness) has no environment, so for it `environment` is not made or
+   * reused: anything but `project-default` is a hint the agent is told once,
+   * with the first message, and `project-default` leaves the agent to decide.
+   */
   spawn(args: ThreadSpawnArgs): Promise<ThreadSpawnResult>;
   /**
    * Stop the thread's work and release its loaded runtime. An explicit stop
@@ -816,6 +897,17 @@ export interface ThreadsArea {
   experimental_headState(
     args: ThreadStatusArgs,
   ): Promise<ThreadHeadStateResult>;
+  /**
+   * A page of the thread's timeline, the rows the app shows: the latest page
+   * unless a cursor is given. `beforeAnchorSeq` and `beforeAnchorId` are that
+   * cursor and go together: both come from `timelinePage.olderCursor` of the
+   * page read before (`anchorSeq` as a decimal string, `anchorId` unchanged),
+   * and there is no older page once `olderCursor` is null. They are not an
+   * event sequence to choose: for the messages around one sequence use
+   * `threads.message`, and for stored events `threads.events.list`. With
+   * `afterTag`, the `tag` of an earlier read, the result can be the `delta`
+   * since that read instead of a page.
+   */
   timeline(
     args: ThreadTimelineArgs & { afterTag?: undefined },
   ): Promise<ThreadTimelineResult>;
@@ -964,6 +1056,21 @@ function forkJson(args: ThreadForkArgs): ForkThreadRequest {
     origin: args.origin ?? "sdk",
     visibility: args.visibility ?? "visible",
   };
+}
+
+function requireThreadIds(
+  method: string,
+  args: { threadIds: readonly string[] },
+): string[] {
+  const given: unknown = args.threadIds;
+  if (!Array.isArray(given)) {
+    const mistaken =
+      given === undefined && "threadId" in args ? ", not threadId" : "";
+    throw new TypeError(
+      `threads.${method} takes threadIds${mistaken}: an array of 1 to 200 thread IDs, [id] for one thread.`,
+    );
+  }
+  return [...args.threadIds];
 }
 
 function eventsListQuery(args: ThreadEventsListArgs): ThreadEventsQuery {
@@ -1367,6 +1474,31 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
       );
     },
   };
+  const environments: ThreadEnvironmentsArea = {
+    async list(input) {
+      return transport.readJson(
+        transport.api.v1.threads[":id"].environments.$get(
+          { param: { id: input.threadId } },
+          ...signalRequestArgs(input.signal),
+        ),
+      );
+    },
+    async attach(input) {
+      return transport.readJson(
+        transport.api.v1.threads[":id"].environments.$post({
+          param: { id: input.threadId },
+          json: { environmentId: input.environmentId },
+        }),
+      );
+    },
+    async detach(input) {
+      return transport.readJson(
+        transport.api.v1.threads[":id"].environments[":environmentId"].$delete({
+          param: { id: input.threadId, environmentId: input.environmentId },
+        }),
+      );
+    },
+  };
   const tabs: ThreadTabsArea = {
     async get(input) {
       const body = await transport.readJson(
@@ -1467,7 +1599,11 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
     async experimental_listAncestors(input) {
       return transport.readJson(
         transport.api.v1.threads.ancestors.$post(
-          { json: { threadIds: [...input.threadIds] } },
+          {
+            json: {
+              threadIds: requireThreadIds("experimental_listAncestors", input),
+            },
+          },
           ...signalRequestArgs(input.signal),
         ),
       );
@@ -1477,7 +1613,10 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
         transport.api.v1.threads.descendants.$post(
           {
             json: {
-              threadIds: [...input.threadIds],
+              threadIds: requireThreadIds(
+                "experimental_listDescendants",
+                input,
+              ),
               ...(input.includeArchived === undefined
                 ? {}
                 : { includeArchived: input.includeArchived }),
@@ -1494,7 +1633,10 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
       return transport.readJson(
         transport.api.v1.threads.cascade.$post(
           {
-            json: { threadIds: [...input.threadIds], action: input.action },
+            json: {
+              threadIds: requireThreadIds("experimental_listCascade", input),
+              action: input.action,
+            },
           },
           ...signalRequestArgs(input.signal),
         ),
@@ -1545,7 +1687,13 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
       return transport.readJson(
         transport.api.v1.threads["plugin-metadata"].$post(
           {
-            json: { pluginId: input.pluginId, threadIds: [...input.threadIds] },
+            json: {
+              pluginId: input.pluginId,
+              threadIds: requireThreadIds(
+                "experimental_listPluginMetadata",
+                input,
+              ),
+            },
           },
           ...signalRequestArgs(input.signal),
         ),
@@ -1767,6 +1915,7 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
     },
     tabs,
     experimental_backgroundTasks: backgroundTasks,
+    experimental_environments: environments,
     async context(input) {
       return transport.readJson(
         transport.api.v1.threads[":id"].context.$get(

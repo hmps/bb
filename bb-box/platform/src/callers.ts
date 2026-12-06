@@ -20,6 +20,13 @@ import {
 import { Keys } from "./keys.ts";
 import { type Member, Members } from "./members.ts";
 import {
+  accessPrefix,
+  grantEnded,
+  grantTokenRow,
+  markGrantUsed,
+  refreshPrefix,
+} from "./oauth.ts";
+import {
   markUsed,
   personalEnded,
   personalPrefix,
@@ -27,7 +34,7 @@ import {
 } from "./personal-tokens.ts";
 import { Settings } from "./settings.ts";
 
-/** A frame's caller: a member, signed in, in one app's frame. */
+/** A frame's caller: a member in signed-in browser UI: an app's frame or the shell's item query. */
 export interface FrameCaller {
   readonly via: "browser";
   readonly member: Member;
@@ -65,7 +72,7 @@ export interface AgentCaller {
   readonly appId: string;
   /** The token's `jti`. */
   readonly tokenId: string;
-  /** What the app said the token is for (Do Code: the thread). */
+  /** What the app said the token is for (Agents: the thread). */
   readonly label: string;
   /**
    * What the token holds open is tracked and counted under (`token:<jti>`, access.ts), as a
@@ -77,16 +84,17 @@ export interface AgentCaller {
 /**
  * A person's own token (personal-tokens.ts), made in Settings: a member, from anywhere, through
  * no app. It reaches every public API in the workspace, as an app with `"uses": ["*"]` does; the
- * app it is told to backends as is the platform's own, `box`.
+ * app it is told to backends as is the platform's own, `box`. An MCP client's grant (oauth.ts),
+ * which a person approved, is one too, taken on `/mcp` only.
  */
 export interface PersonalCaller {
   readonly via: "personal";
   readonly member: Member;
   /** `box`: no app asked for it. */
   readonly appId: typeof boxAppId;
-  /** The token's id (`pt_...`), as Settings lists it. */
+  /** The token's id (`pt_...`), or the grant's (`og_...`), as Settings lists it. */
   readonly tokenId: string;
-  /** What the person named it. */
+  /** What the person named it; for a grant, the name its client gave. */
   readonly label: string;
   /** `token:<id>`: what it holds open is tracked and counted under this, as a sign-in's is. */
   readonly sessionId: string;
@@ -106,19 +114,19 @@ export const byToken = (caller: Caller): caller is TokenCaller =>
   caller.via === "agent" || caller.via === "personal";
 
 /**
- * What a person's own token reaches: every API, as the platform's own app would with
- * `"uses": ["*"]` (it has no `uses` of its own, and never calls).
+ * What a caller through box reaches: every API, as the platform's own app would with
+ * `"uses": ["*"]` (it has no manifest of its own).
  */
-const personalReach: App = { ...platformApp, uses: [everyApi] };
+const boxReach: App = { ...platformApp, uses: [everyApi] };
 
 /**
  * The app whose `uses` is the reach of a caller that came through `appId` (`mayUseApi`): `box`
- * is a person's own token (nothing else calls as `box`: it has no page and no backend).
+ * is a person's own token or Home reading an app's declared item query.
  */
 export const reachOf = (
   appId: string,
   byId: (id: string) => App | undefined,
-): App | undefined => (appId === boxAppId ? personalReach : byId(appId));
+): App | undefined => (appId === boxAppId ? boxReach : byId(appId));
 
 /** What may be used: an operation, a topic or a raw route. */
 export interface Usable {
@@ -133,6 +141,11 @@ export interface CallersShape {
    * `bbx_...`), unexpired, not ended, whose member exists.
    */
   readonly fromToken: (token: string | undefined) => MemberCaller | Refused;
+  /**
+   * Check 1 on `/mcp` for an MCP client's access token (`bbma_`, oauth.ts): unexpired, its grant
+   * not ended, its member there. Taken nowhere else: `fromToken` refuses it.
+   */
+  readonly fromGrant: (token: string) => PersonalCaller | Refused;
   /**
    * Check 1 for a backend, once its `BB_APP_TOKEN` named `app`: the member it names in
    * `BB-Member`, if any, exists and is not being removed.
@@ -279,8 +292,42 @@ export class Callers extends Context.Service<Callers, CallersShape>()(
         };
       };
 
+      /** An MCP client's access token: its grant by the token's hash, as a person's own token. */
+      const fromGrant = (token: string): PersonalCaller | Refused => {
+        const row = token.startsWith(accessPrefix)
+          ? grantTokenRow(db, token)
+          : undefined;
+        if (row === undefined || row.expires_at <= Date.now()) {
+          return unauthenticated(
+            "This access token is not one this box gave, or its hour is up: the client asks for another with its refresh token.",
+          );
+        }
+        const member = members.byId(row.member);
+        const sessionId = tokenSession(row.grant_id);
+        if (member === undefined || !sessionAlive(sessionId, member.id)) {
+          return unauthenticated(grantEnded);
+        }
+        markGrantUsed(db, row);
+        return {
+          via: "personal",
+          member,
+          appId: boxAppId,
+          tokenId: row.grant_id,
+          label: row.client_name,
+          sessionId,
+        };
+      };
+
       const fromToken = (token: string | undefined): MemberCaller | Refused => {
         if (token?.startsWith(personalPrefix)) return fromPersonal(token);
+        if (
+          token?.startsWith(accessPrefix) ||
+          token?.startsWith(refreshPrefix)
+        ) {
+          return unauthenticated(
+            "This token was given to an MCP client, and is taken on /mcp only: for anything else, make a token in Settings, Tokens.",
+          );
+        }
         const claims = token === undefined ? undefined : keys.verify(token);
         const agent = claims?.["via"] === "agent";
         if (
@@ -454,6 +501,7 @@ export class Callers extends Context.Service<Callers, CallersShape>()(
 
       return Callers.of({
         fromToken,
+        fromGrant,
         fromApp,
         stillAllowed,
         sessionAlive,

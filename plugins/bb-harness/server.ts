@@ -10,6 +10,14 @@ import {
   SDK_SKILL,
 } from "./src/declaration.js";
 import { largeWindowOverrides } from "./src/compact-at.js";
+import { CACHE_RETENTION } from "./src/cache-lifetimes.js";
+import {
+  createIdleCompaction,
+  IDLE_AFTER_MS,
+  idleCompactionSettings,
+  idleTokensOf,
+  type Rest,
+} from "./src/idle-compaction.js";
 import { createEchoModels } from "./src/echo-model.js";
 import { createAgentModels } from "./src/models.js";
 import { createSignIns, registerSignInsRpc } from "./src/sign-ins/service.js";
@@ -35,6 +43,7 @@ import { createNestedCalls, parentCallIdOf } from "./src/nested-calls.js";
 import { createPluginTools } from "./src/plugin-tools.js";
 import { createSkillTool } from "./src/skill-tool.js";
 import { waitTool, type AgentTool } from "./src/tools.js";
+import { createWebSearchTool } from "./src/web-search.js";
 
 export default function plugin(bb: BbPluginApi): void {
   const on = bb.experimental_experiment(EXPERIMENT_KEY);
@@ -68,7 +77,30 @@ export default function plugin(bb: BbPluginApi): void {
   });
   bb.experimental_aiServices.register(aiServiceDeclaration(agentModels));
   const stops = createStopLedger();
-  const settings = bb.settings.define(codeModeSettings);
+  const settings = bb.settings.define({
+    ...codeModeSettings,
+    ...idleCompactionSettings,
+  });
+  const readIdleTokens = async (): Promise<number> =>
+    idleTokensOf((await settings.get()).idleCompactTokens);
+  const restOf = async (threadId: string): Promise<Rest> => {
+    const thread = await bb.sdk.threads.get({ threadId });
+    if (thread.archivedAt !== null) {
+      return "archived";
+    }
+    if (thread.status !== "idle" || thread.queuedMessageCount > 0) {
+      return "busy";
+    }
+    const [interactions, { backgroundTasks }] = await Promise.all([
+      bb.sdk.threads.interactions.list({ threadId }),
+      bb.sdk.threads.experimental_backgroundTasks.list({ threadId }),
+    ]);
+    return interactions.some(
+      (interaction) => interaction.status === "pending",
+    ) || backgroundTasks.length > 0
+      ? "busy"
+      : "resting";
+  };
   const scripts = createScriptLedger();
   const nested = createNestedCalls();
   const codeMode = createCodeMode({ hooks: nested.hooks, scripts });
@@ -85,6 +117,8 @@ export default function plugin(bb: BbPluginApi): void {
     machines,
     stops,
     threadOf: (conversationId) => threadOf(conversationId),
+    projectOf: async (threadId) =>
+      (await bb.sdk.threads.get({ threadId })).projectId,
     made: {
       machines: (threadId) =>
         bb.sdk.hosts.list({ ownerThreadId: threadId, includeCreating: true }),
@@ -117,7 +151,11 @@ export default function plugin(bb: BbPluginApi): void {
     }
     return undefined;
   };
-  const bbTool = createBbTool({ sdk: () => bb.sdk, threadOf });
+  const bbTool = createBbTool({
+    sdk: () => bb.sdk,
+    threadOf,
+    providerId: PROVIDER_ID,
+  });
   const skillTool = createSkillTool({
     skills: () => bb.sdk.skills,
     projectOf: async (conversationId) => {
@@ -129,8 +167,14 @@ export default function plugin(bb: BbPluginApi): void {
     machines,
     client: hostClient,
   });
+  const webSearch = createWebSearchTool({
+    signIn: (providerId, signal) =>
+      agentModels.credentialFor(providerId, signal),
+    fetch: (url, init) => (testSeam().fetch ?? fetch)(url, init),
+  });
   const tools: AgentTool[] = [
     waitTool,
+    webSearch,
     ...machineTools.tools,
     bbTool,
     skillTool,
@@ -163,13 +207,34 @@ export default function plugin(bb: BbPluginApi): void {
     ...providerDeclaration,
     experimental_placement: "server",
     experimental_serverBridge: (host) => {
+      const idle = createIdleCompaction({
+        harness: () => server.current(),
+        models: () => agentModels.models,
+        threadOf: (conversationId) => server.threadOf(conversationId),
+        tokens: readIdleTokens,
+        rest: restOf,
+        working: (threadId) => bridge.working(threadId),
+        shape: attachments.shape,
+        compacted: (threadId, entryId) =>
+          bridge.compactedAtRest(threadId, entryId),
+        log,
+        afterMs: () => testSeam().idleAfterMs ?? IDLE_AFTER_MS,
+      });
+      const ownTools = {
+        ...toolsExtension,
+        hooks: [...toolsExtension.hooks, ...idle.hooks],
+      };
       const server = createServerHarness({
         directory: bb.storage.experimental_directory(),
-        extensions: [toolsExtension, ...codeMode.extensions],
+        extensions: [ownTools, ...codeMode.extensions],
         resolveModels: () => agentModels.models,
         compaction: {
           modelOverrides: largeWindowOverrides(() => agentModels.models),
+          ...(testSeam().keepRecentTokens === undefined
+            ? {}
+            : { keepRecentTokens: testSeam().keepRecentTokens }),
         },
+        stream: { cacheRetention: CACHE_RETENTION },
         onReport: reportProblem(log),
         onReopenedLate: () => {
           void bridge.reconcileAfterLateReopen().catch((error: unknown) => {
@@ -198,6 +263,7 @@ export default function plugin(bb: BbPluginApi): void {
           contextWindowOf: agentModels.contextWindowOf,
         },
         nested,
+        idle,
         messageFor: attachments.messageFor,
         pluginTools: createPluginTools({
           callTool: (request) => host.callTool(request),
@@ -214,11 +280,9 @@ export default function plugin(bb: BbPluginApi): void {
         agentChange: async ({ pluginToolExtensions, instructions }) => {
           const mode = toCodeMode((await settings.get()).toolMode);
           return {
-            ...codeMode.agentChange(mode, [
-              toolsExtension,
-              ...pluginToolExtensions,
-            ]),
+            ...codeMode.agentChange(mode, [ownTools, ...pluginToolExtensions]),
             instructions: systemPromptFor(mode, {
+              webSearch: true,
               pluginTools: pluginToolExtensions.length > 0,
               more: instructions,
             }),

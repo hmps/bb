@@ -126,7 +126,7 @@ export const schema = `
     primary key (app, n)
   );
   -- Tokens that act as a person (tokens.ts): which app asked, for which member, with which label
-  -- (Do Code: the thread), until when (ms since 1970); ended_at once revoked or its app removed.
+  -- (Agents: the thread), until when (ms since 1970); ended_at once revoked or its app removed.
   -- A row past its time is deleted at the next token's making.
   create table if not exists agent_tokens (
     jti text primary key,
@@ -153,6 +153,51 @@ export const schema = `
     ended_at integer
   );
   create index if not exists personal_tokens_member on personal_tokens (member);
+  -- MCP clients that registered here (oauth.ts): the name each gave, unverified, and the
+  -- addresses it may send a person back to (JSON). One never approved is deleted after a day;
+  -- one that was, 30 days after its last grant is gone.
+  create table if not exists oauth_clients (
+    id text primary key,
+    name text,
+    redirect_uris text not null,
+    made_at integer not null
+  );
+  -- What a person approved for an MCP client: it acts as them on /mcp. client_id is a registered
+  -- client's id or the https address of a client's document (document_host its host). It ends
+  -- at ended_at, or at expires_at, 90 days after its refresh token was last turned in.
+  create table if not exists oauth_grants (
+    id text primary key,
+    member text not null,
+    client_id text not null,
+    client_name text not null,
+    document_host text,
+    redirect_uri text not null,
+    made_at integer not null,
+    expires_at integer not null,
+    last_used_at integer,
+    ended_at integer
+  );
+  create index if not exists oauth_grants_member on oauth_grants (member);
+  -- A grant's tokens, by their SHA-256 only: kind 'access' or 'refresh'; used_at once a refresh
+  -- token was turned in (a second time ends the grant).
+  create table if not exists oauth_tokens (
+    hash text primary key,
+    grant_id text not null,
+    kind text not null,
+    expires_at integer not null,
+    used_at integer
+  );
+  create index if not exists oauth_tokens_grant on oauth_tokens (grant_id);
+  -- A person's Appearance (appearance.ts): 'light' or 'dark'; no row is as their system is.
+  -- Deleted with the person's row, whichever connection deletes it.
+  create table if not exists appearance (
+    member text primary key,
+    choice text not null check (choice in ('light', 'dark'))
+  );
+  create trigger if not exists appearance_of_removed after delete on "user"
+  begin
+    delete from appearance where member = old.id;
+  end;
 `;
 
 export const open = (file: string) => {

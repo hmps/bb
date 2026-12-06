@@ -1,6 +1,6 @@
 name: bb box
 
-# bb-box/ is a pnpm workspace of its own (Node 24, pnpm 11), apart from the root one. This
+# bb-box/ is a pnpm workspace of its own (Node 24, pnpm 12), apart from the root one. This
 # workflow runs only when that folder changes, so it adds nothing to any other pull request,
 # and scripts/plan-ci.mjs selects none of ci.yml's jobs for a change to that folder alone.
 # Every job should end within about two minutes: split one that grows past that.
@@ -48,25 +48,25 @@ jobs:
           - name: platform tests
             build: true
             browser: true
-            run: pnpm --filter @bb-box/platform --filter @bb-box/app-kit --filter @bb-box/starter test
+            run: pnpm --filter @bb-box/platform --filter @bb-box/app-kit --filter @bb-box/starter --filter @bb-box/ui test
           - name: Machines tests
             build: true
             browser: true
             run: pnpm --filter @bb-box/machines test
-          - name: Do Code app tests
+          - name: Agents app tests
             build: true
             browser: true
-            run: pnpm --filter @bb-box/do-code test
-          - name: Do Code backend tests
+            run: pnpm --filter @bb-box/agents test
+          - name: Agents backend tests
             build: true
-            run: node do-code/check.ts
-          - name: Do Code web tests
+            run: node agents/check.ts
+          - name: Agents web tests
             browser: true
-            run: pnpm --dir do-code/packages/client test && pnpm --dir do-code/packages/shared test && pnpm --dir do-code/apps/web test
-          - name: Do Code page in the frame
+            run: pnpm --dir agents/packages/client test && pnpm --dir agents/packages/shared test && pnpm --dir agents/apps/web test
+          - name: Agents page in the frame
             build: true
             browser: true
-            run: pnpm --dir do-code/apps/web exec vp test run --config test/frame/vite.config.ts
+            run: pnpm --dir agents/apps/web exec vp test run --config test/frame/vite.config.ts
           - name: package
             build: true
             browser: true
@@ -95,9 +95,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.store.outputs.path }}
-          key: bb-box-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bb-box/pnpm-lock.yaml') }}
+          key: bb-box-pnpm12-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bb-box/pnpm-lock.yaml') }}
           restore-keys: |
-            bb-box-pnpm-${{ runner.os }}-${{ runner.arch }}-
+            bb-box-pnpm12-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
         timeout-minutes: 5
@@ -175,9 +175,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.store.outputs.path }}
-          key: bb-box-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bb-box/pnpm-lock.yaml') }}
+          key: bb-box-pnpm12-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bb-box/pnpm-lock.yaml') }}
           restore-keys: |
-            bb-box-pnpm-${{ runner.os }}-${{ runner.arch }}-
+            bb-box-pnpm12-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
         timeout-minutes: 5
