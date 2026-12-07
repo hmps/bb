@@ -53,6 +53,7 @@ overrides:
   minimatch@^11: ^11.0.10
   katex: ^0.19.1
 patchedDependencies:
+  eventsource@3.0.7: patches/eventsource@3.0.7.patch
   sonner@2.0.8: patches/sonner@2.0.8.patch
   "@react-native-cookies/cookies@6.2.1": patches/@react-native-cookies__cookies@6.2.1.patch
   react-native-webview@14.0.1: patches/react-native-webview@14.0.1.patch
@@ -61,6 +62,7 @@ patchedDependencies:
   app-builder-lib@26.18.0: patches/app-builder-lib@26.18.0.patch
   "@earendil-works/pi-ai@1.8.0": patches/@earendil-works__pi-ai@1.8.0.patch
   mermaid@12.4.1: patches/mermaid@12.4.1.patch
+  "@earendil-works/pi-codemode@1.8.0": patches/@earendil-works__pi-codemode@1.8.0.patch
 # minimumReleaseAge keeps its default (1 day): pnpm will not resolve a version younger than that
 # when it adds or updates a dependency. Installs from the committed lockfile are trusted, so a
 # dependency merged on the day it was published does not block `pnpm install` on main.

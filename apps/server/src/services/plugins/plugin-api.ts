@@ -1,3 +1,4 @@
+import { requestCaller } from "../../request-access.js";
 import {
   rpcInvalidationTags,
   type ContractTagDeclarations,
@@ -65,6 +66,7 @@ import type {
   PluginMachines,
   PluginAiServices,
   PluginProviderDeclaration,
+  ExperimentalPluginMcpServer,
   ExperimentalPluginProviderEnvContext,
   ExperimentalPluginProviderEnvEntry,
   ExperimentalPluginProviderEnvHealth,
@@ -313,6 +315,7 @@ export interface PluginApiHandle {
   >;
   agentConfigurationProvider: PluginAgentConfigurationProvider | null;
   instructionProvider: PluginInstructionProvider | null;
+  mcpServersProvider: PluginMcpServersProvider | null;
   mentionProviders: PluginMentionProviderRecord[];
   activate(): void;
   closeWebSockets(): void;
@@ -340,6 +343,10 @@ type PluginInstructionProvider = (ctx: {
 type PluginAgentConfigurationProvider = (
   context: PluginAgentConfigurationContext,
 ) => PluginAgentConfiguration;
+
+type PluginMcpServersProvider = (
+  context: PluginAgentConfigurationContext,
+) => readonly ExperimentalPluginMcpServer[] | null;
 
 export type PluginProviderEnvResolver = (
   context: ExperimentalPluginProviderEnvContext,
@@ -872,6 +879,10 @@ export function createPluginApi(options: {
   };
 
   const http: PluginHttp = {
+    experimental_caller(context) {
+      assertLive();
+      return requestCaller(context, db, dataDir);
+    },
     route(method, path, handler, opts) {
       assertLive();
       const route = normalizeHttpRouteRegistration(
@@ -1000,6 +1011,7 @@ export function createPluginApi(options: {
   let agentConfigurationProvider: PluginAgentConfigurationProvider | null =
     null;
   let instructionProvider: PluginInstructionProvider | null = null;
+  let mcpServersProvider: PluginMcpServersProvider | null = null;
 
   const agents: PluginAgents = {
     configure(provider) {
@@ -1025,6 +1037,18 @@ export function createPluginApi(options: {
         );
       }
       instructionProvider = provider;
+    },
+    experimental_contributeMcpServers(provider) {
+      assertLive();
+      if (mcpServersProvider !== null) {
+        throw new Error("agent MCP servers are already registered");
+      }
+      if (typeof provider !== "function") {
+        throw new Error(
+          "experimental_contributeMcpServers requires a provider function (context) => servers | null",
+        );
+      }
+      mcpServersProvider = provider;
     },
     registerTool(tool: {
       name: string;
@@ -1521,6 +1545,9 @@ export function createPluginApi(options: {
     },
     get instructionProvider() {
       return instructionProvider;
+    },
+    get mcpServersProvider() {
+      return mcpServersProvider;
     },
     mentionProviders,
     activate() {

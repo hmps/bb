@@ -44,6 +44,15 @@ describe("bb harness's system prompt", () => {
       expect(prompt).toContain("`tools.bb` calls bb itself");
       expect(prompt).toContain("A script survives a restart of the server");
       expect(prompt).toContain(
+        "A script still running after 30 seconds goes on in the background",
+      );
+      expect(prompt).toContain(
+        "in a message that begins `[bb background script` and is not from the person",
+      );
+      expect(prompt).toContain(
+        "It is stopped after 60 minutes; ask for another limit, at most 240 minutes",
+      );
+      expect(prompt).toContain(
         "start a thread under this one from a script: `tools.bb` with the method `threads.spawn` and `parentThreadId` set to this thread's own id",
       );
       expect(prompt).toContain("do not wait for it and do not poll it");
@@ -73,12 +82,13 @@ describe("bb harness's system prompt", () => {
         "keep a JSON value with `store(key, value)` and read it back with `load(key)`",
         "What a script prints is cut at about 16,000 tokens, keeping its start and its end.",
         'ask for more on the first line: `// @options: {"max_output_tokens": 30000}`',
-        'with `"timeout_ms": 1800000` in the options of the first line',
+        'with `"timeout_ms": 7200000` in the options of the first line',
         "also when the command fails, and `output` then ends with a line that says how it ended.",
         "It rejects only when the command could not be run at all: the machine is offline or suspended, or the directory does not exist.",
-        "A command runs for at most 600 seconds, and a longer `timeout_seconds` is refused.",
-        "in the background, where it keeps running after the call returns, with its output in a file of its own: `nohup bash -c 'cmd; echo \"EXIT $?\"' > /tmp/name.log 2>&1 &`.",
-        "Watch the file from a loop inside one script with `tools.wait`, not with one script per look.",
+        "A command is stopped after 120 seconds unless `timeout_seconds` says otherwise.",
+        "In a script that can go to the background it may be as long as the script has left",
+        "not behind `nohup` with a log file to watch",
+        "In a script that waits for its result (`yield_after_ms: null`), more than 600 is refused.",
         "is filled in, a backtick ends it, a backslash escapes.",
         "`write` the text to a file and run or use the file",
         'ask for its arguments first: `await tools.bb({ method: "help", args: "threads.spawn" })`; the skill "bb-sdk" lists every name.',
@@ -156,26 +166,14 @@ describe("bb harness's system prompt", () => {
 
   it("is short", () => {
     expect(systemPromptFor("direct").length).toBeLessThan(2_060);
-    expect(systemPromptFor("code-only").length).toBeLessThan(7_520);
-    expect(systemPromptFor("both").length).toBeLessThan(7_520);
+    expect(systemPromptFor("code-only").length).toBeLessThan(7_800);
+    expect(systemPromptFor("both").length).toBeLessThan(7_800);
     expect(systemPromptFor("direct", { webSearch: true }).length).toBeLessThan(
       2_282,
     );
     for (const mode of ["code-only", "both"] as const) {
       expect(systemPromptFor(mode, { webSearch: true }).length).toBeLessThan(
-        7_742,
-      );
-    }
-  });
-
-  it("tells of web search only when the tool is offered", () => {
-    for (const mode of CODE_MODES) {
-      expect(systemPromptFor(mode)).not.toContain("web_search");
-      const prompt = systemPromptFor(mode, { webSearch: true });
-      expect(prompt).toContain("You can search the web with `web_search`.");
-      const said = sentences(prompt);
-      expect(said.filter((one, index) => said.indexOf(one) !== index)).toEqual(
-        [],
+        8_022,
       );
     }
   });

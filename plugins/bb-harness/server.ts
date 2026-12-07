@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { aiServiceDeclaration } from "./src/ai-service.js";
@@ -37,13 +38,19 @@ import {
   createScriptLedger,
   SCRIPT_PRESENTER,
   SCRIPT_TOOL_NAME,
+  SCRIPT_WORKERS,
   toCodeMode,
 } from "./src/code-mode.js";
 import { createNestedCalls, parentCallIdOf } from "./src/nested-calls.js";
+import { createJobTools } from "./src/job-tools.js";
+import { createScriptJobs } from "./src/script-jobs.js";
+import { createScriptSpool } from "./src/script-spool.js";
 import { createPluginTools } from "./src/plugin-tools.js";
 import { createSkillTool } from "./src/skill-tool.js";
 import { waitTool, type AgentTool } from "./src/tools.js";
 import { createWebSearchTool } from "./src/web-search.js";
+
+const SCRIPT_JOBS_DIRECTORY = "script-jobs";
 
 export default function plugin(bb: BbPluginApi): void {
   const on = bb.experimental_experiment(EXPERIMENT_KEY);
@@ -103,7 +110,73 @@ export default function plugin(bb: BbPluginApi): void {
   };
   const scripts = createScriptLedger();
   const nested = createNestedCalls();
-  const codeMode = createCodeMode({ hooks: nested.hooks, scripts });
+  const jobs = createScriptJobs({
+    spool: createScriptSpool(
+      join(bb.storage.experimental_directory(), SCRIPT_JOBS_DIRECTORY),
+    ),
+    harness: async (conversationId) => {
+      for (const harness of harnesses) {
+        if ((await harness.threadOf(conversationId)) !== undefined) {
+          return harness.current();
+        }
+      }
+      throw new Error(
+        `Conversation ${conversationId} is in no storage of this server`,
+      );
+    },
+    stopRequested: (conversationId) => stops.requested(conversationId),
+    log,
+    notices: {
+      deliver: async (conversationId, key, text) => {
+        const threadId = await threadOf(conversationId);
+        if (threadId === undefined) {
+          return;
+        }
+        let failure: unknown = new Error(`No bridge holds thread ${threadId}`);
+        for (const bridge of bridges) {
+          try {
+            await bridge.notice(threadId, key, text);
+            return;
+          } catch (error) {
+            failure = error;
+          }
+        }
+        throw failure;
+      },
+      busy: async (conversationId) => {
+        const threadId = await threadOf(conversationId);
+        return (
+          threadId !== undefined &&
+          [...bridges].some((bridge) => bridge.working(threadId))
+        );
+      },
+    },
+    views: {
+      show: async (conversationId, view, opening) => {
+        const threadId = await threadOf(conversationId);
+        if (threadId === undefined) {
+          return;
+        }
+        let failure: unknown = new Error(`No bridge holds thread ${threadId}`);
+        for (const bridge of bridges) {
+          try {
+            await bridge.showJob(threadId, view, opening);
+            return;
+          } catch (error) {
+            failure = error;
+          }
+        }
+        throw failure;
+      },
+    },
+  });
+  let scriptWorkers = SCRIPT_WORKERS;
+  const codeMode = createCodeMode({
+    hooks: nested.hooks,
+    scripts,
+    jobs,
+    maxWorkers: () => scriptWorkers,
+  });
   const hostClient = bb.hosts.experimental_client({
     contract: machineHostContract,
   });
@@ -137,6 +210,15 @@ export default function plugin(bb: BbPluginApi): void {
     callerEnded: (callId) => {
       const parent = parentCallIdOf(callId);
       return parent !== undefined && scripts.hasEnded(parent);
+    },
+    scriptStopped: (callId) => {
+      const parent = parentCallIdOf(callId);
+      return parent === undefined ? undefined : jobs.stopRequested(parent);
+    },
+    scriptDeadline: (callId) => {
+      const parent = parentCallIdOf(callId);
+      const life = parent === undefined ? undefined : jobs.lifetimeOf(parent);
+      return life?.limit === "job" ? life.deadline : undefined;
     },
   });
   const harnesses = new Set<ServerHarness>();
@@ -176,6 +258,7 @@ export default function plugin(bb: BbPluginApi): void {
     waitTool,
     webSearch,
     ...machineTools.tools,
+    ...createJobTools(jobs),
     bbTool,
     skillTool,
   ];
@@ -264,6 +347,7 @@ export default function plugin(bb: BbPluginApi): void {
         },
         nested,
         idle,
+        jobs,
         messageFor: attachments.messageFor,
         pluginTools: createPluginTools({
           callTool: (request) => host.callTool(request),
@@ -278,7 +362,9 @@ export default function plugin(bb: BbPluginApi): void {
           log,
         }),
         agentChange: async ({ pluginToolExtensions, instructions }) => {
-          const mode = toCodeMode((await settings.get()).toolMode);
+          const chosen = await settings.get();
+          const mode = toCodeMode(chosen.toolMode);
+          scriptWorkers = chosen.scriptWorkers ?? SCRIPT_WORKERS;
           return {
             ...codeMode.agentChange(mode, [ownTools, ...pluginToolExtensions]),
             instructions: systemPromptFor(mode, {
@@ -308,6 +394,7 @@ export default function plugin(bb: BbPluginApi): void {
     machineTools.dispose();
     signIns.dispose();
     registered.dispose();
+    jobs.dispose();
     void codeMode.close().catch(() => undefined);
   });
 }

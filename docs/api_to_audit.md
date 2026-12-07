@@ -872,6 +872,12 @@ Before stabilizing, audit it together with the RPC handler signal: whether
 every host-called handler should take one typed context with the signal, and
 whether a deadline belongs next to it.
 
+## `bb.http.experimental_caller(context)`
+
+Reports the caller of a plugin HTTP route from the same resolved request access core uses for authorization. It does not authenticate requests by itself or expose the underlying credential. The result is `{ kind: "owner", serverHostId }` (including open access when sign-in is optional; the ID identifies the server's local daemon, **not** the owner's device, and is null when the daemon's identity file is absent or unreadable), `{ kind: "machine", hostId }`, or `{ kind: "other" }` (including anonymous and OAuth). Direct machine requests use the verified host key. A trusted Connect verdict uses the unique non-destroyed host enrolled with the gate machine ID. Missing or ambiguous enrollment gives a machine with a null host ID, never an owner.
+
+Before stabilizing, audit whether scoped OAuth clients need a distinct identity, and whether a nullable host ID should be a separate unmapped-machine variant. Docs: `backend-events.md`.
+
 ## `bb.http.experimental_websocket`
 
 Registers an exact-path WebSocket upgrade in the plugin's
@@ -892,6 +898,44 @@ Docs: `backend-events.md`, `testing.md`.
    need a distinct disposal reason.
 5. Confirm the callback error policy should keep the socket open after an
    isolated message-handler failure.
+
+## `bb.agents.experimental_contributeMcpServers` (`ExperimentalPluginMcpServer`)
+
+Registers one synchronous callback per plugin that returns up to 16 HTTP MCP
+servers for a thread's agent session, from the context `configure` gets. A
+server is `{ name, route | url, headers? }`: `route` names one of the plugin's
+own `bb.http.route` paths and bb builds the address the agent's machine uses
+(through the daemon's authenticated connection when the machine is remote);
+`url` is used as written. The servers travel in `thread.start` and
+`turn.submit`, and the runtime hands them only to a bridge whose handshake
+declares `mcpServers: { http: true }`: Claude Code, Codex, and ACP agents
+that declare HTTP MCP. Names conflict in plugin-id order. The gateway plugin
+(`plugins/mcp-gateway/src/native.ts`) is the first user.
+
+Docs: `backend-cli-agents.md`; bridge side in
+[provider-bridge-protocol.md](provider-bridge-protocol.md), "Contributed MCP
+servers".
+
+**Audit before stabilizing.**
+
+1. Decide whether the callback should be asynchronous, so a plugin can mint or
+   fetch a credential per resolution, and whether it then needs a timeout like
+   `contributeEnv`.
+2. Decide how a header credential is renewed for a session that outlives it.
+   Today a running session keeps its headers, and the plugin must return a
+   stable value or Claude Code restarts the session on resume.
+3. Confirm that a plugin decides per `context.provider.id` whom to serve, or
+   add a declared way to ask "does this provider take MCP servers" before the
+   callback runs.
+4. Decide whether a contributed server should say how its tools are approved
+   (today each agent's own permission flow applies) and how long a call may
+   take (Codex gets a fixed 900 seconds).
+5. Confirm plugin-id order is the right conflict policy and whether a dropped
+   server should reach the thread's timeline instead of the log.
+6. Decide whether stdio servers, or servers that need OAuth through the
+   agent, belong in the same shape.
+7. Decide whether server-placed providers (bb harness) should receive the
+   servers once they have an MCP client.
 
 ## `bb.providers.experimental_contributeEnvHealth`
 
@@ -6270,11 +6314,11 @@ display name separate from the path prefix the git plugin uses.
 `list({ cursor?, limit?, signal? })` returns `{ entries, nextCursor }`, every
 accepted user prompt newest first, each with `id`, `createdAt`, `input`,
 `projectId`, `threadId`, and `scope` (`"project"` for a prompt that started
-a top-level thread, `"thread"` for a follow-up). `limit` is a digit string (default 100, max 1000).
+a top-level thread, `"thread"` for a follow-up). `limit` is a number or a digit string (default 100, max 1000).
 A page can be short while `nextCursor` is set, because unparseable rows are
 skipped. The same route backs `bb prompt-history list`.
 
-Before stabilization, audit whether `limit` should be a number, whether the cursor format needs versioning, whether project or thread filters belong on this call rather than on `projects.promptHistory` and `threads.promptHistory`, and whether skipped rows should fill the page.
+Before stabilization, audit whether `limit` should be a number only, whether the cursor format needs versioning, whether project or thread filters belong on this call rather than on `projects.promptHistory` and `threads.promptHistory`, and whether skipped rows should fill the page.
 
 ## `ThreadChatMessageReference.experimental_messageSeq`
 

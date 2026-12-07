@@ -173,8 +173,8 @@ Returns: `{ installedPath: string | null; onPath: boolean; shadowedBy: { path: s
 } | {
   name: "onboarding_agent_state";
   properties: {
-    agent_installed: false | null | true;
-    agent_ready: false | null | true;
+    agent_installed: boolean | null;
+    agent_ready: boolean | null;
     agent_statuses?: { [key: string]: unknown };
     entry: "first_run" | "replay";
   };
@@ -476,6 +476,7 @@ Returns: `UiPreferenceResponse<Key>`
   bbHarness?: boolean;
   compactExpiredCache?: boolean;
   inlineVisEmbedAssets?: boolean;
+  mcpGateway?: boolean;
   performanceDiagnostics?: boolean;
   pluginUpdates?: boolean;
   replyToThreads?: boolean;
@@ -484,7 +485,7 @@ Returns: `UiPreferenceResponse<Key>`
 }
 ```
 
-Returns: `{ compactExpiredCache: boolean; serverMove: boolean; performanceDiagnostics: boolean; pluginUpdates: boolean; serverRoutes: boolean; inlineVisEmbedAssets: boolean; replyToThreads: boolean; bbHarness: boolean; }`
+Returns: `{ compactExpiredCache: boolean; serverMove: boolean; performanceDiagnostics: boolean; pluginUpdates: boolean; serverRoutes: boolean; inlineVisEmbedAssets: boolean; replyToThreads: boolean; bbHarness: boolean; mcpGateway: boolean; }`
 
 ## system.updateGeneralSettings
 

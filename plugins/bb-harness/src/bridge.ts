@@ -38,6 +38,12 @@ import {
 import type { StopLedger } from "./machine-tools.js";
 import type { NestedCalls } from "./nested-calls.js";
 import type { PluginTools } from "./plugin-tools.js";
+import { jobViewDeltas } from "./job-view.js";
+import {
+  scriptJobTaskIds,
+  type JobView,
+  type ScriptJobs,
+} from "./script-jobs.js";
 import {
   COMPACTION_ENTRY_KIND,
   compactionClosed,
@@ -45,7 +51,9 @@ import {
   DEFAULT_TOOL_PRESENTER,
   RunTranslator,
   STEER_ENTRY_KIND,
-  steerRequestIdOf,
+  joinedRequestIdOf,
+  NOTICE_ENTRY_KIND,
+  NOTICE_REQUEST_PREFIX,
   type RunOutcome,
   type RunView,
   type ToolPresenter,
@@ -53,6 +61,14 @@ import {
 
 const WHOLE_WINDOW = 1_000_000_000;
 const STEER_ATTEMPTS = 3;
+const NOTICE_ATTEMPTS = 5;
+const NOTICE_RETRY_MS = 200;
+
+function pauseFor(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
 
 type TurnStartParams = Parameters<
   experimental_PluginServerBridge["turnStart"]
@@ -72,6 +88,8 @@ interface Run extends RunStart {
 
 export interface PiBridge extends experimental_PluginServerBridge {
   threadDeleted(threadId: string): Promise<void>;
+  notice(threadId: string, key: string, text: string): Promise<void>;
+  showJob(threadId: string, view: JobView, opening: boolean): Promise<void>;
   working(threadId: string): boolean;
   compactedAtRest(threadId: string, entryId: number): Promise<void>;
   reconcileAfterLateReopen(): Promise<void>;
@@ -91,6 +109,7 @@ export interface PiBridgeArgs {
   agentChange?(turn: TurnAgentInput): Promise<AgentChange>;
   messageFor?(params: TurnStartParams, model: ModelRef): Promise<MessageOf>;
   idle?: Pick<IdleCompaction, "start" | "forget" | "dispose">;
+  jobs?: Pick<ScriptJobs, "sweep" | "stopAll" | "list" | "stop" | "show">;
 }
 
 export interface TurnAgentInput {
@@ -337,7 +356,7 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
     }
     const requestId = view.entries
       .filter((entry) => entry.id > settled.answer)
-      .map((entry) => steerRequestIdOf(entry))
+      .map((entry) => joinedRequestIdOf(entry))
       .find((id) => id !== undefined);
     if (requestId === undefined) {
       return undefined;
@@ -521,7 +540,9 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
       conversationId: conversation.id,
       submissionId: record.id,
       translator: new RunTranslator({
-        clientRequestId: record.requestId ?? clientRequestId,
+        clientRequestId: record.requestId?.startsWith(NOTICE_REQUEST_PREFIX)
+          ? null
+          : (record.requestId ?? clientRequestId),
         contextWindow: agent.model === undefined ? null : windowOf(agent.model),
         presenterFor: presentersOf(conversation.id),
         startEntryId: record.entry,
@@ -534,11 +555,15 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
 
   async function abortUnfollowedWork(harness: Harness): Promise<void> {
     const inspection = await harness.inspect(PI_CONTEXT);
+    const ofJobs = scriptJobTaskIds(inspection.tasks);
+    const tasks = inspection.tasks.filter(
+      (task) => !ofJobs.has(task.record.id),
+    );
     const working = new Set<ConversationId>([
       ...inspection.submissions
         .filter((submission) => submission.status !== "queued")
         .map((submission) => submission.conversationId),
-      ...inspection.tasks
+      ...tasks
         .filter((task) => !isIdleCompaction(task))
         .map((task) => task.record.conversationId),
     ]);
@@ -551,7 +576,7 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
         `thread ${threadId} had work in the agent's storage that bb no longer waits for; it is being stopped`,
       );
       args.stops?.request(conversationId);
-      for (const task of inspection.tasks) {
+      for (const task of tasks) {
         if (task.record.conversationId === conversationId) {
           args.stopLeftover?.(task.record.memos);
         }
@@ -632,6 +657,100 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
     }
     throw new Error(
       `The message for thread ${params.threadId} could be given neither to the running turn nor to a new one`,
+    );
+  }
+
+  async function notice(
+    threadId: string,
+    key: string,
+    text: string,
+  ): Promise<void> {
+    const conversation = await server.conversationOf(threadId);
+    if (conversation === undefined) {
+      throw new Error(
+        `The conversation of thread ${threadId} is not in this server's storage`,
+      );
+    }
+    const requestId = `${NOTICE_REQUEST_PREFIX}${key}`;
+    const known = await conversation.commit(
+      (tx) => tx.submissionByRequest(conversation.id, requestId),
+      PI_CONTEXT,
+    );
+    if (known !== undefined) {
+      return;
+    }
+    for (let attempt = 0; attempt < NOTICE_ATTEMPTS; attempt += 1) {
+      const run = runs.get(threadId);
+      if (run !== undefined && !run.translator.finished) {
+        try {
+          await conversation.submit(
+            {
+              type: "input",
+              content: text,
+              requestId,
+              whenBusy: "steer",
+              whenIdle: "reject",
+              onAbort: "keep",
+              entry: { kind: NOTICE_ENTRY_KIND, data: { requestId, text } },
+            },
+            PI_CONTEXT,
+          );
+          return;
+        } catch (error) {
+          if (!isNamed(error, "ConversationIdle")) {
+            throw error;
+          }
+        }
+      }
+      await workOf(threadId);
+      if (disposed) {
+        throw new Error("The server is shutting down");
+      }
+      if (runs.has(threadId) || compactions.has(threadId)) {
+        continue;
+      }
+      let submission: Submission;
+      try {
+        submission = await conversation.submit(
+          { type: "input", content: text, requestId, whenBusy: "reject" },
+          PI_CONTEXT,
+        );
+      } catch (error) {
+        if (!isNamed(error, "ConversationBusy")) {
+          throw error;
+        }
+        await pauseFor(NOTICE_RETRY_MS);
+        continue;
+      }
+      const record = await submission.status(PI_CONTEXT);
+      if (record.type !== "input" || record.entry === undefined) {
+        throw new Error(
+          `The notice was not placed in the conversation (${record.status})`,
+        );
+      }
+      if (runs.has(threadId)) {
+        return;
+      }
+      const agent = await conversation.agent(PI_CONTEXT);
+      args.stops?.clear(conversation.id);
+      track(threadId, {
+        conversationId: conversation.id,
+        submissionId: record.id,
+        translator: new RunTranslator({
+          clientRequestId: null,
+          contextWindow:
+            agent.model === undefined ? null : windowOf(agent.model),
+          presenterFor: presentersOf(conversation.id),
+          startEntryId: record.entry,
+          nested: args.nested?.of(conversation.id),
+          providerInput: text,
+        }),
+        startEntryId: record.entry,
+      });
+      return;
+    }
+    throw new Error(
+      `The notice for thread ${threadId} could be given neither to the running turn nor to a new one`,
     );
   }
 
@@ -781,6 +900,9 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
         }
       }
       await abortUnfollowedWork(harness);
+      await args.jobs?.sweep(harness).catch((error: unknown) => {
+        args.log("the records of ended scripts were not cleared", error);
+      });
       harness.resume();
       void args.idle?.start().catch((error: unknown) => {
         args.log("the threads to compact at rest were not read", error);
@@ -807,10 +929,45 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
       await server.close();
     },
 
+    notice,
+
+    async showJob(threadId, view, opening) {
+      if ((await server.conversationOf(threadId)) === undefined) {
+        throw new Error(
+          `The conversation of thread ${threadId} is not in this server's storage`,
+        );
+      }
+      if (!disposed) {
+        host.emit(threadId, jobViewDeltas(view, opening));
+      }
+    },
+
+    async experimental_backgroundScriptStop(params) {
+      const conversation = await server.conversationOf(params.threadId);
+      if (conversation === undefined || args.jobs === undefined) {
+        return { stopped: false };
+      }
+      const before = (await args.jobs.list(conversation.id)).find(
+        (job) => job.id === params.jobId,
+      );
+      if (before?.status !== "running") {
+        return { stopped: false };
+      }
+      await args.jobs.stop(conversation.id, params.jobId);
+      await args.jobs.show(conversation.id);
+      return { stopped: true };
+    },
+
     async threadDeleted(threadId) {
       const conversation = await server.conversationOf(threadId);
       if (conversation !== undefined) {
         args.stops?.request(conversation.id);
+        await args.jobs?.stopAll(conversation.id).catch((error: unknown) => {
+          args.log(
+            `the background scripts of thread ${threadId} were not stopped`,
+            error,
+          );
+        });
         await args.idle?.forget(conversation.id).catch(() => undefined);
       }
       shownCompactions.delete(threadId);

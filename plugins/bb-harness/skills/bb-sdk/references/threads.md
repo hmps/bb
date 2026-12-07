@@ -115,12 +115,16 @@ Returns: `{ items: { id: string; messageSeq: number; role: "user" | "assistant";
 
 ## threads.count
 
+How many threads match every filter given, counted in the database without listing them; `groupBy` adds a count per host, provider or project. Archived threads are counted only with `includeArchived: true` and hidden threads only with `includeHidden: true`; deleted threads never are. `parentThreadId: "none"` counts threads with no parent.
+
 `args` (optional):
 
 ```ts
 {
   groupBy?: "host" | "project" | "provider";
   hostId?: string;
+  includeArchived?: boolean | "false" | "true";
+  includeHidden?: boolean | "false" | "true";
   parentThreadId?: string;
   projectId?: string;
   providerId?: string;
@@ -580,7 +584,7 @@ Returns: `{ id: string; projectId: string; environmentId: string | null; provide
 
 ```ts
 {
-  limit?: string;
+  limit?: string | number;
   threadId: string;
 }
 ```
@@ -648,7 +652,7 @@ Returns: `{ ok: true; delivery: "sent"; turnRequestId: string; attempt: number; 
 
 ```ts
 {
-  limitPerGroup?: string;
+  limitPerGroup?: string | number;
   query: string;
 }
 ```
@@ -879,7 +883,7 @@ Returns: `{ ok: true; progress: "complete" | "in-progress"; } & { status: "error
 
 ```ts
 {
-  limit?: string;
+  limit?: string | number;
   query?: string;
   threadId: string;
 }
@@ -905,9 +909,9 @@ Returns: `{ hostId: string; storageRootPath: string; }`
 
 ```ts
 {
-  includeDirectories: "false" | "true";
-  includeFiles: "false" | "true";
-  limit?: string;
+  includeDirectories: boolean | "false" | "true";
+  includeFiles: boolean | "false" | "true";
+  limit?: string | number;
   query?: string;
   threadId: string;
 }
@@ -917,7 +921,7 @@ Returns: `{ paths: { kind: "file" | "directory"; path: string; name: string; sco
 
 ## threads.timeline
 
-A page of the thread's timeline, the rows the app shows: the latest page unless a cursor is given. `beforeAnchorSeq` and `beforeAnchorId` are that cursor and go together: both come from `timelinePage.olderCursor` of the page read before (`anchorSeq` as a decimal string, `anchorId` unchanged), and there is no older page once `olderCursor` is null. They are not an event sequence to choose: for the messages around one sequence use `threads.message`, and for stored events `threads.events.list`. With `afterTag`, the `tag` of an earlier read, the result can be the `delta` since that read instead of a page.
+A page of the thread's timeline, the rows the app shows: the latest page unless a cursor is given. `beforeAnchorSeq` and `beforeAnchorId` are that cursor and go together: both come from `timelinePage.olderCursor` of the page read before, unchanged (`anchorSeq` may also be a decimal string), and there is no older page once `olderCursor` is null. They are not an event sequence to choose: for the messages around one sequence use `threads.message`, and for stored events `threads.events.list`. With `afterTag`, the `tag` of an earlier read, the result can be the `delta` since that read instead of a page.
 
 `args`:
 
@@ -925,10 +929,10 @@ A page of the thread's timeline, the rows the app shows: the latest page unless 
 {
   afterTag?: string;
   beforeAnchorId?: string;
-  beforeAnchorSeq?: string;
-  deferContent?: "false" | "true";
-  includeNestedRows?: "false" | "true";
-  segmentLimit?: string;
+  beforeAnchorSeq?: string | number;
+  deferContent?: boolean | "false" | "true";
+  includeNestedRows?: boolean | "false" | "true";
+  segmentLimit?: string | number;
   threadId: string;
 }
 ```
@@ -942,10 +946,10 @@ Returns: `{ maxSeq: number; tag: string; delta: { afterTag: string; upsertRows: 
 ```ts
 {
   beforeCursor?: string;
-  deferContent?: "false" | "true";
+  deferContent?: boolean | "false" | "true";
   itemId?: string;
-  sourceSeqEnd: string;
-  sourceSeqStart: string;
+  sourceSeqEnd: string | number;
+  sourceSeqStart: string | number;
   threadId: string;
   turnId: string;
 }
