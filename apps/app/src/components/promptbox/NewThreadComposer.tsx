@@ -98,7 +98,7 @@ import { usePluginSlotKind } from "@/lib/plugin-slots";
 import { useUploadPromptAttachment } from "@/hooks/mutations/project-mutations";
 import { useSystemEnvironmentProviders } from "@/hooks/queries/environment-provider-queries";
 import { useSystemMachineProviders } from "@/hooks/queries/machine-provider-queries";
-import { usePluginList } from "@/hooks/queries/plugin-settings-queries";
+import { usePluginShellSummary } from "@/hooks/queries/plugin-shell-summary-queries";
 import {
   selectHosts,
   selectPrimaryHost,
@@ -939,7 +939,7 @@ export function NewThreadComposer({
     ],
   );
   const { providers: machineProviders } = useSystemMachineProviders();
-  const pluginList = usePluginList({ enabled: true });
+  const pluginList = usePluginShellSummary();
 
   const seedSignature = JSON.stringify([
     projectId,
@@ -975,6 +975,7 @@ export function NewThreadComposer({
   const selectedReuseEnvironmentRow =
     selectedReuseLookupId !== null &&
     selectedReuseEnvironmentQuery.data?.id === selectedReuseLookupId &&
+    selectedReuseEnvironmentQuery.data.projectId === projectId &&
     selectedReuseEnvironmentQuery.data.status !== "destroyed"
       ? selectedReuseEnvironmentQuery.data
       : null;
@@ -1473,7 +1474,7 @@ export function NewThreadComposer({
   const configurationPlugin =
     configurationMachineProvider === undefined
       ? undefined
-      : pluginList.data?.plugins.find(
+      : pluginList.data?.find(
           (plugin) => plugin.id === configurationMachineProvider.pluginId,
         );
   const setupRequiredProvider =
