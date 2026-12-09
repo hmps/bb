@@ -8,8 +8,8 @@ import {
   timelineRowItemId,
 } from "./timeline-deferred-content.js";
 import {
-  DEFAULT_MAX_INLINE_OUTPUT_CHARS,
   previewTimelineRowOutput,
+  shortenTimelineRowOutput,
 } from "./timeline-output-shortening.js";
 import {
   getTimelineGroupingContext,
@@ -65,6 +65,7 @@ import {
   timelineRowChildren,
 } from "@bb/server-contract";
 import {
+  MAX_INLINE_OUTPUT_CHARS,
   findStoredTimelineWindowByteBudgetFloor,
   findTimelineWindowBudgetFloorSequence,
   hydrateRetainedEventOutputRows,
@@ -1740,6 +1741,10 @@ function buildThreadTimelineInternal(
     "available",
     Date.now(),
   );
+  const inlineOutput =
+    maxInlineOutputChars === null
+      ? null
+      : { maxInlineOutputChars, preview: !includeNestedRows };
   const mappedTimelineRows = mapTimelineRowTree(
     projectedTimelineRows,
     (row) => {
@@ -1747,7 +1752,12 @@ function buildThreadTimelineInternal(
         row,
         retainedOutputPreviews.byCallId,
       );
-      return deferContent ? deferSettledTimelineRow(previewed) : previewed;
+      const deferred = deferContent
+        ? deferSettledTimelineRow(previewed)
+        : previewed;
+      return inlineOutput === null
+        ? deferred
+        : shortenTimelineRowOutput(deferred, inlineOutput);
     },
   );
   const pageableRowsVariant = JSON.stringify([deferContent, includeNestedRows]);
@@ -2576,7 +2586,7 @@ function projectTimelineTurnSummaryDetails(
   });
   let detailsInlineOutputLimit: InlineOutputCharLimit = null;
   if (fullDetailsFloor.kind !== "fits") {
-    detailsInlineOutputLimit = DEFAULT_MAX_INLINE_OUTPUT_CHARS;
+    detailsInlineOutputLimit = MAX_INLINE_OUTPUT_CHARS;
   }
   const exactEventRows = listStoredTimelineWindowEventRows(db, {
     ...detailsWindow,

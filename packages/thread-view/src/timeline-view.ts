@@ -13,10 +13,7 @@ import type {
 } from "@bb/server-contract";
 import { assertNever } from "./assert-never.js";
 import { parseSentThreadMessage } from "./tool-call-parsing.js";
-import {
-  getFileChangeAction,
-  type FileChangeAction,
-} from "./file-change-summary.js";
+import { getFileChangeAction, type FileChangeAction } from "@bb/text-utils";
 import { plural } from "./format-helpers.js";
 import {
   getTimelineActivityIntentDetailDedupeKey,
@@ -911,13 +908,18 @@ function buildBundleSummaryRow(
 
 function closeOpenStepAtBoundary(
   work: TimelineWorkSummaryChild[],
+  cache?: TimelineViewRowsCache,
 ): ThreadTimelineViewRow[] {
   if (work.length === 0) return [];
   if (!work.some((row) => row.kind === "work")) return work;
   if (work.length === 1) {
-    return work.map((row) =>
-      row.kind === "work" ? { ...row, inClosedStep: true } : row,
-    );
+    const only = work[0]!;
+    if (only.kind !== "work") return work;
+    const cached = cache?.closedStepWork.get(only);
+    if (cached) return [cached];
+    const closed: TimelineViewWorkRow = { ...only, inClosedStep: true };
+    cache?.closedStepWork.set(only, closed);
+    return [closed];
   }
   return [buildStepSummaryRow(work)];
 }
@@ -981,13 +983,22 @@ export function currentRollUpChild(
   return pending ?? last;
 }
 
-type TimelineViewRowsCache = WeakMap<
-  readonly TimelineRow[],
-  ThreadTimelineViewRow[]
->;
+interface TimelineViewRowsCache {
+  plain: WeakMap<readonly TimelineRow[], ThreadTimelineViewRow[]>;
+  closed: WeakMap<readonly TimelineRow[], ThreadTimelineViewRow[]>;
+  rollUp: WeakMap<readonly TimelineRow[], ThreadTimelineViewRow[]>;
+  byRow: WeakMap<TimelineRow, ThreadTimelineViewRow>;
+  closedStepWork: WeakMap<TimelineViewWorkRow, TimelineViewWorkRow>;
+}
 
 export function createTimelineViewRowsCache(): TimelineViewRowsCache {
-  return new WeakMap();
+  return {
+    plain: new WeakMap(),
+    closed: new WeakMap(),
+    rollUp: new WeakMap(),
+    byRow: new WeakMap(),
+    closedStepWork: new WeakMap(),
+  };
 }
 
 function toTimelineViewWorkRow(
@@ -998,14 +1009,18 @@ function toTimelineViewWorkRow(
     return row;
   }
 
+  const cached = cache.byRow.get(row);
+  if (cached && cached.kind === "work") return cached;
   const closedScope = row.status !== "pending";
-  return {
+  const viewRow: TimelineViewWorkRow = {
     ...row,
     childRows:
       row.childRows === null
         ? null
         : buildTimelineViewRows(row.childRows, { cache, closedScope }),
   };
+  cache.byRow.set(row, viewRow);
+  return viewRow;
 }
 
 function toTimelineViewRow(
@@ -1018,8 +1033,10 @@ function toTimelineViewRow(
       return row;
     case "work":
       return toTimelineViewWorkRow(row, cache);
-    case "turn":
-      return {
+    case "turn": {
+      const cached = cache.byRow.get(row);
+      if (cached) return cached;
+      const viewRow: ThreadTimelineViewRow = {
         ...row,
         children: row.children
           ? buildTimelineViewRows(row.children, {
@@ -1028,6 +1045,9 @@ function toTimelineViewRow(
             })
           : null,
       };
+      cache.byRow.set(row, viewRow);
+      return viewRow;
+    }
     default:
       return assertNever(row);
   }
@@ -1044,16 +1064,23 @@ export function buildTimelineViewRows(
   options: BuildTimelineViewRowsOptions = {},
 ): ThreadTimelineViewRow[] {
   const cache = options.cache;
-  if (cache) {
-    const cached = cache.get(rows);
+  const rollsUp =
+    options.closedScope !== true && options.rollUpOpenStep === true;
+  const arrayCache = cache
+    ? options.closedScope
+      ? cache.closed
+      : rollsUp
+        ? cache.rollUp
+        : cache.plain
+    : undefined;
+  if (arrayCache) {
+    const cached = arrayCache.get(rows);
     if (cached) return cached;
   }
   const childCache = cache ?? createTimelineViewRowsCache();
   const viewRows = rows.map((row) => toTimelineViewRow(row, childCache));
   const result: ThreadTimelineViewRow[] = [];
   let openStep: TimelineWorkSummaryChild[] = [];
-  const rollsUp =
-    options.closedScope !== true && options.rollUpOpenStep === true;
   const stepEnd = rollsUp
     ? viewRows.length - countTrailingPendingUserRows(viewRows)
     : viewRows.length;
@@ -1064,7 +1091,7 @@ export function buildTimelineViewRows(
       continue;
     }
     if (isTimelineStepBoundary(row)) {
-      result.push(...closeOpenStepAtBoundary(openStep));
+      result.push(...closeOpenStepAtBoundary(openStep, cache));
       openStep = [];
       result.push(row);
       continue;
@@ -1074,15 +1101,15 @@ export function buildTimelineViewRows(
     result.push(row);
   }
   if (options.closedScope) {
-    result.push(...closeOpenStepAtBoundary(openStep));
+    result.push(...closeOpenStepAtBoundary(openStep, cache));
   } else if (rollsUp) {
     result.push(...rollUpOpenStep(openStep));
     result.push(...viewRows.slice(stepEnd));
   } else {
     result.push(...flushOpenStepAsBundles(openStep));
   }
-  if (cache) {
-    cache.set(rows, result);
+  if (arrayCache) {
+    arrayCache.set(rows, result);
   }
   return result;
 }

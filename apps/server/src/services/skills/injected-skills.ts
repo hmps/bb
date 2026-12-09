@@ -13,6 +13,7 @@ import type {
 } from "@bb/host-daemon-contract";
 import {
   hashSkillTreeFiles,
+  isSkillTreeFilePath,
   MAX_SKILL_TREE_DEPTH,
   MAX_SKILL_TREE_FILES,
 } from "@bb/host-daemon-contract/skill-tree";
@@ -63,19 +64,22 @@ export async function discoverPluginSkillIds(
     skillTreeRegistry: SkillTreeRegistry;
   },
 ): Promise<ReadonlyMap<string, readonly string[]>> {
+  const sourcesByRoot = await mapFilesConcurrently(
+    args.pluginSkillRoots,
+    ({ rootPath }) =>
+      readSkillsRoot({
+        logger,
+        skillTreeRegistry: args.skillTreeRegistry,
+        skillsRootPath: rootPath,
+        sourceType: "data-dir",
+      }),
+  );
   const idsByPlugin = new Map<string, Set<string>>();
-  for (const { pluginId, rootPath } of args.pluginSkillRoots) {
+  args.pluginSkillRoots.forEach(({ pluginId }, index) => {
     const ids = idsByPlugin.get(pluginId) ?? new Set<string>();
-    for (const source of await readSkillsRoot({
-      logger,
-      skillTreeRegistry: args.skillTreeRegistry,
-      skillsRootPath: rootPath,
-      sourceType: "data-dir",
-    })) {
-      ids.add(source.name);
-    }
+    for (const source of sourcesByRoot[index]!) ids.add(source.name);
     idsByPlugin.set(pluginId, ids);
-  }
+  });
   return new Map(
     [...idsByPlugin].map(([pluginId, ids]) => [
       pluginId,
@@ -139,6 +143,7 @@ interface CollectSkillTreeFilesArgs {
 interface FoundSkillTreeFile {
   entryPath: string;
   followSymlink: boolean;
+  path: string;
 }
 
 const MAX_REGISTERED_SKILL_TREES = 4_096;
@@ -165,7 +170,7 @@ export class SkillTreeRegistry {
       rootPath,
     });
     const files = await mapFilesConcurrently(found, (file) =>
-      this.#readFile(file, rootPath, previousFiles),
+      this.#readFile(file, previousFiles),
     );
     const manifest: SkillTreeManifest = {
       files,
@@ -242,18 +247,23 @@ export class SkillTreeRegistry {
       if (!followSymlink && !entry.isFile()) {
         throw new Error(`Skill tree entry is not a regular file: ${entryPath}`);
       }
+      const relativePath = normalizeRelativePath(
+        path.relative(rootPath, entryPath),
+      );
+      if (!isSkillTreeFilePath(relativePath)) {
+        throw new Error(`Skill tree entry has unsafe path: ${entryPath}`);
+      }
       if (files.length >= MAX_SKILL_TREE_FILES) {
         throw new Error(
           `Skill tree exceeds max file count ${MAX_SKILL_TREE_FILES}`,
         );
       }
-      files.push({ entryPath, followSymlink });
+      files.push({ entryPath, followSymlink, path: relativePath });
     }
   }
 
   async #readFile(
     file: FoundSkillTreeFile,
-    rootPath: string,
     previousFiles: ReadonlyMap<string, SkillTreeFile>,
   ): Promise<SkillTreeFile> {
     const { entryPath } = file;
@@ -278,7 +288,7 @@ export class SkillTreeRegistry {
     return {
       ...hashed,
       mode: Number(hashedStat.mode & 0o777n),
-      path: normalizeRelativePath(path.relative(rootPath, entryPath)),
+      path: file.path,
       sizeBytes: Number(hashedStat.size),
       sourcePath: entryPath,
     };
@@ -470,13 +480,12 @@ export function resolveProjectSkillSourceFromContent(
 async function readSkillsRoot(
   args: SkillRootScanArgs,
 ): Promise<HostDaemonInjectedSkillSource[]> {
-  const sources: HostDaemonInjectedSkillSource[] = [];
   const files = await scanSkillFiles({
     path: args.skillsRootPath,
     shape: "skill",
     boundaryPath: null,
   });
-  for (const file of files) {
+  const skills = files.flatMap((file) => {
     const candidatePath = path.dirname(file.filePath);
     const validated = validateSkillContent(args.logger, {
       candidatePath,
@@ -484,27 +493,38 @@ async function readSkillsRoot(
       directoryName: file.name,
       sourceType: args.sourceType,
     });
-    if (validated === null) continue;
-    try {
-      const manifest = await args.skillTreeRegistry.readTree(candidatePath);
-      sources.push({
-        kind: "tree",
-        sourceType: args.sourceType,
-        name: validated.name,
-        description: validated.description,
-        treeHash: manifest.treeHash,
-        entryPath: SKILL_FILE_NAME,
-      });
-    } catch (error) {
+    return validated === null ? [] : [{ candidatePath, ...validated }];
+  });
+  const trees = await mapFilesConcurrently(skills, ({ candidatePath }) =>
+    args.skillTreeRegistry.readTree(candidatePath).then(
+      (manifest) => ({ manifest }),
+      (error: unknown) => ({ error }),
+    ),
+  );
+  return skills.flatMap(({ candidatePath, name, description }, index) => {
+    const tree = trees[index]!;
+    if ("error" in tree) {
       logInvalidSkill({
         ...args,
         candidatePath,
         reason:
-          error instanceof Error ? error.message : "Unable to read skill tree",
+          tree.error instanceof Error
+            ? tree.error.message
+            : "Unable to read skill tree",
       });
+      return [];
     }
-  }
-  return sources;
+    return [
+      {
+        kind: "tree" as const,
+        sourceType: args.sourceType,
+        name,
+        description,
+        treeHash: tree.manifest.treeHash,
+        entryPath: SKILL_FILE_NAME,
+      },
+    ];
+  });
 }
 
 export async function resolveServerOwnedSkillCatalogEntries(

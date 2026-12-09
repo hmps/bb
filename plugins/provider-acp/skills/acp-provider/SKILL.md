@@ -27,9 +27,9 @@ be reached the saved copy is shown with the reason.
 To hide a detected ACP agent, use `bb provider disable acp-opencode`, or Disable
 on Settings → Providers. Restore it with `bb provider enable acp-opencode`.
 This leaves other ACP agents and the host CLI intact. `bb provider list --all`
-includes disabled agents. The first time an opencode, omp or Hermes Agent
-thread runs on a machine, bb asks that agent whether it supports forking and
-hides Fork if it does not.
+includes disabled agents. The first time an opencode, omp, Hermes Agent or
+Antigravity thread runs on a machine, bb asks that agent whether it supports
+forking and hides Fork if it does not.
 
 ACP agents report their own models and may reject unlisted model IDs.
 For `acp-opencode` the list mirrors the OpenCode catalog, so add a model to
@@ -39,6 +39,10 @@ the OpenCode config rather than bb's `customModels`:
 bb provider models acp-opencode --environment "$BB_ENVIRONMENT_ID"
 bb thread spawn --provider acp-opencode --model <provider/model>
 ```
+
+OpenCode can send a different model list after it starts a session. Each
+catalog refresh waits up to 10 seconds for a change to the model IDs. If
+OpenCode sends no model change, bb uses the list it already has.
 
 OpenCode agents are session modes, not models selectable through BB's model
 field. OpenCode reports its primary agents as the `mode` session option. BB

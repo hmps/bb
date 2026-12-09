@@ -295,6 +295,11 @@ customizations, as before the move; @-mentions of the draft's own
 attachments are the composer's, since it holds the draft, so bb's mention
 search returns none.
 
+Voice hands the recording bar an `ExperimentalVoiceLevels` reader, not the
+microphone `MediaStream`: the iOS app records natively and the page never has
+a stream, so bb's waveform and silence warning read the same levels whichever
+side records.
+
 `apps/app/src/components/promptbox/composer-contract.test.tsx` is the
 contract table: bb's composer and a minimal textarea composer
 (`apps/app/src/test/fixtures/minimal-composer.tsx`, public SDK only) each run
@@ -4388,6 +4393,12 @@ doc covers three September 2026 additions:
 - `openNewThread({ hostId })`, unprefixed by request, preselects a machine for
   a new environment. `environmentId` takes priority.
 
+The read hook now also supports `experimental_paginateActive` with a `limit`
+(default 50 unpinned roots), returning continuation controls in
+`experimental_page` when the host experiment is on. It accepts
+`experimental_enabled` to defer loading and `experimental_projectFilter` for
+active reads scoped to a project or a parent/source relationship.
+
 Docs: `frontend-thread-list.md`.
 
 **Audit before stabilizing.**
@@ -4406,11 +4417,10 @@ Docs: `frontend-thread-list.md`.
 3. **Unread semantics.** `isUnread` is plain read state, so it is true for
    child threads and running threads that `isUnreadDoneThread` excludes by
    design. Confirm that is the more useful primitive for a replaced list.
-4. **Scale.** Confirm one array of every thread is right at ten thousand
-   threads, versus a paged or windowed read. Unchanged threads keep their DTO
-   identity across refetches, but the host does not cap the array and plugin
-   lists are expected to window their rows. Decide whether that expectation
-   should be enforced by the contract before stabilizing.
+4. **Scale.** Benchmark opt-in root paging against full reads on large
+   sidebars before deciding whether to make paging the default. Unchanged
+   threads keep their DTO identity across refetches. Plugin lists should
+   still window their rows as more pages load.
 5. **Draft indicators.** Decided (#4025): `indicator` still never reports
    "draft" or "working-draft". A row composes it with
    `useSidebarThreadDraft(threadId)`, and a collapsed group with
