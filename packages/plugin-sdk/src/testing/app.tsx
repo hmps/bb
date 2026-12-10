@@ -62,7 +62,6 @@ import {
   type PluginComposerScope,
   type PluginComposerTextEffect,
   type PluginComposerThreadRowStatus,
-  type PluginFileOpenerRegistration,
   type PluginHomepageSectionRegistration,
   type PluginCommandRegistration,
   type ExperimentalComposerCommandRegistration,
@@ -89,6 +88,7 @@ import {
   type ExperimentalPromptMentionClipboardPill,
   type ExperimentalPromptMentionPresentation,
   type ExperimentalComposerMentionTarget,
+  type ExperimentalWideBlockProps,
   type ExperimentalPluginIconProps,
   type ExperimentalThreadTitleTextProps,
   type PluginNewThreadPanelActionRegistration,
@@ -204,6 +204,7 @@ import { experimental_MESSAGE_ACTION_GROUPS } from "../message-action-groups.js"
 import { experimental_resolveThreadStatus } from "../internal/thread-status.js";
 import { experimental_threadDisplayTitle } from "../thread-display-title.js";
 import { experimental_machineIconName } from "../machine-icon-name.js";
+import { experimental_matchFileName } from "../file-name-match.js";
 import {
   parseMcpElicitation,
   validateMcpFormContent,
@@ -1606,6 +1607,18 @@ function readTestPromptMentionClipboard(
   return pill;
 }
 
+function TestWideBlock({
+  fit,
+  className,
+  children,
+}: ExperimentalWideBlockProps) {
+  return (
+    <div data-wide-block={fit} className={className}>
+      {children}
+    </div>
+  );
+}
+
 function TestPluginIcon({ className }: ExperimentalPluginIconProps) {
   return <span className={className} aria-hidden />;
 }
@@ -2157,6 +2170,7 @@ const testPluginSdkApp = {
     testPromptMentionClipboardAttributes,
   experimental_readPromptMentionClipboard: readTestPromptMentionClipboard,
   experimental_PluginIcon: TestPluginIcon,
+  experimental_WideBlock: TestWideBlock,
   experimental_ThreadTitleText: TestThreadTitleText,
   experimental_useThreadTitleDisplayText(title: string): string {
     return title;
@@ -2393,6 +2407,7 @@ const testPluginSdkApp = {
   experimental_validateMcpFormContent: validateMcpFormContent,
   experimental_threadDisplayTitle,
   experimental_machineIconName,
+  experimental_matchFileName,
   experimental_ThreadRowMetadata: TestThreadRowMetadata,
   useEnvironmentProviders(): PluginEnvironmentProvidersState {
     return useSlotEnv("useEnvironmentProviders").environmentProviders;
@@ -2510,7 +2525,7 @@ export interface CapturedPluginApp {
   threadContextCardSections: import("../internal/plugin-app-registration-collector.js").CollectedThreadContextCardSectionRegistration[];
   threadActions: PluginThreadActionRegistration<unknown>[];
   browserToolbarActions: ExperimentalPluginBrowserToolbarActionRegistration[];
-  fileOpeners: PluginFileOpenerRegistration[];
+  fileOpeners: import("../internal/plugin-app-registration-collector.js").CollectedFileOpenerRegistration[];
   sourceCodeRenderers: PluginSourceCodeRendererRegistration[];
   diffRenderers: PluginDiffRendererRegistration[];
   composers: ExperimentalComposerRegistration[];

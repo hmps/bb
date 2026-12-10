@@ -879,7 +879,7 @@ describe("CommandPalette", () => {
 
     const actionRows = within(bucketGroup("Actions")).getAllByRole("option");
     expect(actionRows[0]?.textContent).not.toContain("Window and layout");
-    expect(actionRows[1]?.textContent).not.toContain("Workspace");
+    expect(actionRows[1]?.textContent).not.toContain("Files and terminal");
     expect(actionRows[2]?.textContent).not.toContain("Composer and models");
     expect(actionRows[3]?.textContent).toContain("Browser");
     for (const row of [...threadRows, ...actionRows]) {
@@ -1910,15 +1910,17 @@ describe("CommandPalette", () => {
         expect(separator?.getAttribute("aria-hidden")).toBe("true");
         expect(separator?.nextElementSibling).toBe(status);
         expectClasses(status, "size-3.5", "shrink-0", "cursor-default");
-        expectClasses(
-          status.querySelector(`[data-icon="${icon}"]`),
-          "size-3.5",
-        );
+        const glyphRoot = status.querySelector("[data-icon-root]");
+        expect(
+          glyphRoot?.closest(`[data-icon="${icon}"]`) ??
+            glyphRoot?.querySelector(`[data-icon="${icon}"]`),
+        ).toBeTruthy();
+        expectClasses(glyphRoot, "size-3.5");
         expect(status.hasAttribute("tabindex")).toBe(false);
         expect(status.closest('button, [role="button"]')).toBeNull();
         expect(
           status
-            .querySelector(".animate-shine-icon")
+            .querySelector('[data-motion="shine"]')
             ?.closest('[aria-hidden="true"]') ?? null,
         ).toBeNull();
         const projectIcon = metadata?.querySelector('[data-icon="Folder"]');
@@ -2046,7 +2048,7 @@ describe("CommandPalette", () => {
 
     await waitFor(() => expect(optionTitles()).toHaveLength(1));
     expect(selectedOption()?.textContent).toContain("Open terminal");
-    expect(selectedOption()?.textContent).not.toContain("Workspace");
+    expect(selectedOption()?.textContent).not.toContain("Files and terminal");
     expect(within(commandList()).queryAllByRole("group")).toHaveLength(0);
   });
 
@@ -2057,7 +2059,7 @@ describe("CommandPalette", () => {
 
     for (const [query, title] of [
       ["window and layout", "Toggle panel"],
-      ["workspace", "Open terminal"],
+      ["files and terminal", "Open terminal"],
       ["composer and models", "Focus composer"],
     ]) {
       fireEvent.change(searchField(), { target: { value: query } });

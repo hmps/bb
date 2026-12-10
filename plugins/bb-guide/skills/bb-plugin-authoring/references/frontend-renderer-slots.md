@@ -149,8 +149,8 @@
   `{ id, threadId, turnId, projectId }` for the enclosing assistant (or
   nested agent) message. `openWorkspaceFile` is either
   `(path: string) => boolean` or `null`; pass it a worktree-relative path to
-  open that file in the host's workspace viewer. It is `null` when the message
-  surface has no workspace viewer, and it returns whether the host accepted
+  open that file in the host's file viewer. It is `null` when the message
+  surface has no file viewer, and it returns whether the host accepted
   the path. To open one of the same plugin's side-panel tabs, call
   `experimental_useAppPanel().openTab({ tab, params?, title? })`
   ([Panel controller](frontend-hooks-and-ui.md#panel-controller)); use normal
@@ -166,9 +166,9 @@
   which sets `messageDirective.byName` (see
   exclusive-slots.md). Treat
   attributes as attacker-controlled even though the model emitted them;
-  load workspace data through `bb.sdk.files` with root/host confinement
+  load file data through `bb.sdk.files` with root/host confinement
   rather than trusting paths. Reference implementation:
-  `plugins/inline-vis` (a workspace or thread-storage HTML file shown in a
+  `plugins/inline-vis` (a folder or thread-storage HTML file shown in a
   borderless, sandboxed frame that follows the page's height and bb's theme,
   including relative assets and normal web loading).
 - `experimental_codeFenceRenderer` → `{ code, language, status, index,
@@ -213,6 +213,13 @@
   though the model emitted it: run generated markup or scripts in a sandboxed
   frame, never in the bb page. Reference implementation:
   `plugins/inline-vis` (a ` ```inline-vis ` block holding an HTML page).
+- Wide blocks: in either slot, wrap a block in `experimental_WideBlock`
+  (`{ fit, className?, children }`) to let it grow past the text column the
+  way bb's tables do, up to 1100px and the room the timeline leaves.
+  `fit: "fill"` takes the full width (frames, charts); `fit: "content"` sizes
+  to the child. Where bb keeps blocks in the column (user messages,
+  reasoning) the child stays at column width with horizontal scroll.
+  `plugins/inline-vis` wraps its HTML frames in it.
   Experimental: see `docs/api_to_audit.md`.
 - `experimental_messageMetadata` → React metadata beside realized user and assistant
   messages in the main timeline and embedded `ThreadChat`. Registration:

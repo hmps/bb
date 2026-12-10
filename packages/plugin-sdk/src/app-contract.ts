@@ -1764,8 +1764,8 @@ export type ExperimentalSaveFileOutcome = "started" | "failed";
 /**
  * The `threads` area of {@link PluginBrowserBbSdk}: bb's public thread API
  * with the calling plugin's identity filled in. `spawn` and `fork` stamp
- * `origin: "plugin"` and `originPluginId` unless the call names another
- * origin, and the plugin-metadata calls default `pluginId`. The same
+ * `origin: "plugin"` and this plugin's `originPluginId` unless the call names
+ * another origin, and the plugin-metadata calls default `pluginId`. The same
  * narrowing the backend `bb.sdk` applies.
  */
 export type PluginBoundThreadsArea = Omit<
@@ -2092,8 +2092,8 @@ export interface ExperimentalThreadInfoProps {
 /**
  * A thread as {@link PluginSdkApp.experimental_useThread} reports it: the
  * fields `useSdk().threads.get` returns, without `activeBackgroundAgentCount`,
- * `canRestoreEnvironment`, `canEditMessages`, `canSpawnChild` and
- * `queuedMessageCount`, which only that request computes. Read those from
+ * `canRestoreEnvironment`, `canEditMessages`, `canSpawnChild`, `failedTurn`
+ * and `queuedMessageCount`, which only that request computes. Read those from
  * `threads.get` when you need them. `runtime.failure` is `"provisioning"`
  * while the thread is in `error` because setting up its environment failed,
  * and null otherwise; the thread's next status change clears it.
@@ -3261,9 +3261,10 @@ export interface ExperimentalSidebarNavigationRegistration {
 }
 
 /**
- * Register this plugin as a viewer/editor for file extensions. Exclusive per
- * extension (see "Exclusive slots" in the Plugin Guide); the user's picks are
- * `fileOpener.byExtension`, which can also choose BB's preview
+ * Register this plugin as a viewer/editor for file extensions and file names.
+ * Exclusive per extension and per file name (see "Exclusive slots" in the
+ * Plugin Guide); the user's picks are `fileOpener.byExtension` and
+ * `fileOpener.byFilename`, which can also choose BB's preview
  * (`__builtin__`). The file tab's "Open with" menu can override that
  * choice for one open, and so can the plugin by passing the opener's id as
  * `experimental_openFilePreview`'s `opener`. A plugin can also use its own
@@ -3283,6 +3284,17 @@ export interface PluginFileOpenerRegistration {
    * only when the plugin names it in `experimental_openFilePreview`.
    */
   extensions: readonly string[];
+  /**
+   * File names this opener handles regardless of extension: whole names such
+   * as `Dockerfile` or `.env`, or patterns where `*` stands for any run of
+   * characters, such as `.env.*`. Matched case-insensitively against the
+   * file's name, before `extensions`: a file whose name some opener claims is
+   * routed by name only, to the openers of the most specific matching entry
+   * (see `experimental_matchFileName`). No `/` or `\`, and not only `*`.
+   *
+   * @experimental Audit before relying on this as a stable contract.
+   */
+  experimental_filenames?: readonly string[];
   component: ComponentType<PluginFileOpenerProps>;
 }
 
@@ -3978,6 +3990,21 @@ export interface ExperimentalPromptMentionClipboardPill {
 export interface ExperimentalPromptMentionIconProps {
   mention: ExperimentalComposerMentionTarget;
   className?: string;
+}
+
+/**
+ * Props of `experimental_WideBlock`: lets a block in assistant message
+ * Markdown grow past the text column, the way bb's wide tables do.
+ */
+export interface ExperimentalWideBlockProps {
+  /**
+   * `"fill"` takes the full width available, for frames and charts with no
+   * natural width. `"content"` sizes to the child and centers it, like a wide
+   * table.
+   */
+  fit: "content" | "fill";
+  className?: string;
+  children: ReactNode;
 }
 
 /** Props of `experimental_PluginIcon`: a plugin's branding icon. */
@@ -7302,6 +7329,18 @@ export interface PluginSdkApp {
    */
   experimental_machineIconName(machine: ExperimentalMachineIconInput): string;
   /**
+   * The entry of `names` that best matches the file at `path`, by the file's
+   * name and ignoring case, or null: an exact name such as `Dockerfile`, else
+   * the `*` pattern (such as `.env.*`) with the most characters besides `*`.
+   * bb routes a file to the file openers whose `experimental_filenames`
+   * contain this entry. A pure function, not a hook. Experimental: see
+   * docs/api_to_audit.md.
+   */
+  experimental_matchFileName(
+    path: string,
+    names: readonly string[],
+  ): string | null;
+  /**
    * Every `experimental_threadRowMetadata` contribution for one thread row (see
    * {@link ExperimentalThreadRowMetadataRegistration}), the items bb's sidebar
    * draws on its rows' metadata line. Render it under your row's title, in
@@ -7679,6 +7718,14 @@ export interface PluginSdkApp {
     element: Element,
   ): ExperimentalPromptMentionClipboardPill | null;
   experimental_PluginIcon: ComponentType<ExperimentalPluginIconProps>;
+  /**
+   * Wraps a block rendered by a message directive or code fence renderer so
+   * it can grow past the text column, up to 1100px and the room the timeline
+   * leaves. Where bb keeps blocks in the column (user messages, reasoning,
+   * outside message Markdown) it renders the child at column width with
+   * horizontal scroll. Experimental: see docs/api_to_audit.md.
+   */
+  experimental_WideBlock: ComponentType<ExperimentalWideBlockProps>;
   experimental_ThreadTitleText: ComponentType<ExperimentalThreadTitleTextProps>;
   /** @internal Superseded by `useComposer()`; kept for plugins built against older SDKs. */
   useComposerView(): ComposerView;

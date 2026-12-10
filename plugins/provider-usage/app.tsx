@@ -16,6 +16,7 @@ import {
   type ExperimentalSidebarFooterDisclosureProps,
   useBbContext,
 } from "@get-bb/plugin-sdk/app";
+import { ActivityMotion } from "@/components/ui/activity-motion";
 import { Icon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -195,9 +196,9 @@ function formatResetCountdown(resetsAt: string | null): string | null {
 }
 function shortWindowLabel(label: string): string {
   return label
-    .replace(/^Five-hour limit$|^5 hours$/u, "5h")
+    .replace(/^Five-hour limit(?= · |$)|^5 hours$/u, "5h")
     .replace(/^Weekly limit$|^Weekly/u, "7d")
-    .replace(/^Daily limit$/u, "1d");
+    .replace(/^Daily limit(?= · |$)/u, "1d");
 }
 
 function usageToneTextClass(usedPercent: number): string {
@@ -860,12 +861,12 @@ export function ProviderUsageStatusContent({
           className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring disabled:opacity-50"
           onClick={reload}
         >
-          <Icon
-            name="RotateCcw"
-            aria-hidden="true"
-            className={
-              "size-3.5 " + (snapshot.isRefreshing ? "animate-spin" : "")
-            }
+          <ActivityMotion
+            motion="spin"
+            active={snapshot.isRefreshing}
+            icon="RotateCcw"
+            aria-hidden
+            iconClassName="size-3.5"
           />
         </button>
         <button

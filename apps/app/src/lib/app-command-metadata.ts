@@ -263,12 +263,12 @@ export const APP_COMMAND_GROUPS: readonly AppCommandGroup[] = [
     ],
   },
   {
-    label: "Workspace",
+    label: "Files and terminal",
     commands: [
       command(
         "file.quickOpen",
         "Quick open file",
-        "Search workspace files in a new panel tab.",
+        "Search the thread's files in a new panel tab.",
       ),
       command(
         "terminal.open",
@@ -283,7 +283,7 @@ export const APP_COMMAND_GROUPS: readonly AppCommandGroup[] = [
       command(
         "workspace.openPreferred",
         "Open in preferred app",
-        "Open the workspace in the preferred editor or terminal.",
+        "Open the thread's folder in the preferred editor or terminal.",
       ),
     ],
   },

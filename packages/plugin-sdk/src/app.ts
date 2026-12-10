@@ -288,6 +288,9 @@ export const experimental_readPromptMentionClipboard = runtimeFunction(
 export const experimental_PluginIcon = runtimeComponent(
   "experimental_PluginIcon",
 );
+export const experimental_WideBlock = runtimeComponent(
+  "experimental_WideBlock",
+);
 export const experimental_ThreadTitleText = runtimeComponent(
   "experimental_ThreadTitleText",
 );
@@ -342,6 +345,7 @@ export {
 } from "./thread-info-groups.js";
 export { experimental_threadDisplayTitle } from "./thread-display-title.js";
 export { experimental_machineIconName } from "./machine-icon-name.js";
+export { experimental_matchFileName } from "./file-name-match.js";
 export const experimental_useExperiment = runtimeFunction(
   "experimental_useExperiment",
 );

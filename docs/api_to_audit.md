@@ -834,6 +834,25 @@ plugins' memory make the token a meaningful boundary for third-party plugins.
 bb account relies on it to keep `/api/connect/` requests, credential reads,
 refused-credential reports, and credential adoption to the connect plugin.
 
+## RPC user (`ExperimentalPluginRpcHandlerContext.experimental_user`)
+
+Every `bb.rpc.register` handler receives `experimental_user: { id }`, the bb
+user the call acts for. The server resolves it once per request
+(`getRequestUser` in `apps/server/src/request-context.ts`): a signed-in
+device's credential owner, the creator of a verified agent's thread
+(`BB_THREAD_TOKEN`), and otherwise the owner, which is also who plugin calls
+and bb's own calls (machine revoke, server-move status) act for. Git plugin
+reads during a commit act for the committing request's user. A personal bb
+has a single user, created by migration as the owner.
+
+Docs: `backend-sdk.md`, `backend-events.md`.
+
+Before stabilizing, audit whether the user should carry more than an id (a
+display name, a role) once a second person can sign in, whether a plugin
+calling `bb.sdk` on a user's behalf should be able to pass that user on
+instead of acting for the owner, and whether HTTP routes and agent tools need
+the same identity. No plugin reads it yet.
+
 ## RPC cancellation (`ExperimentalPluginRpcHandlerContext.experimental_signal`)
 
 Every `bb.rpc.register` handler receives an `experimental_signal` that aborts
@@ -4367,6 +4386,36 @@ Docs: `frontend-renderer-slots.md`, `testing.md`.
 5. **Source visibility.** Decide whether BB should offer its own "view
    source" control for claimed fences instead of leaving it to each plugin.
 
+## `experimental_WideBlock` (`@get-bb/plugin-sdk/app`)
+
+Wraps a block so it can grow past the text column of the Markdown it sits
+in, the way bb's wide tables do. It grows up to 1100px and the room its
+nearest horizontally clipped ancestor leaves, centred on the column, or from
+the column's start edge where the surface sets
+`--md-wide-block-start-offset` (nested agent groups). `fit: "fill"` takes the
+full width, for iframes and charts with no natural width;
+`fit: "content"` sizes to the child with the column as its minimum, as a
+table does. Where the surrounding `MarkdownPreview` keeps blocks in the
+column (`wideBlockLayout="contained"`: user messages, reasoning) or outside
+Markdown entirely, the child renders at column width with horizontal scroll.
+The test harness renders a plain `<div data-wide-block>`.
+
+**Core callers.** The runtime member is core's `WideBlock`
+(`apps/app/src/components/ui/wide-block.tsx`), which draws every
+Markdown table (`fit: "content"`). The built-in `inline-vis` plugin wraps its
+HTML frames in it (`fit: "fill"`).
+
+Docs: `frontend-renderer-slots.md`.
+
+**Audit before stabilizing.**
+
+1. **Width cap.** The 1100px cap and the 2rem gutter are core constants.
+   Decide whether a caller should be able to ask for less, or for a fixed
+   width.
+2. **Scope.** It only grows inside a `MarkdownPreview` whose
+   `wideBlockLayout` is `"breakout"`. Decide whether plugin `Markdown`
+   previews and panels need the same behaviour.
+
 ## `experimental_useSidebarThreads` / `experimental_useSidebarThreadActions` (`@get-bb/plugin-sdk/app`)
 
 **Kept experimental (2026-08-22).** The hold was for a consumer, so item 4
@@ -6090,6 +6139,34 @@ Docs: `frontend-thread-list.md`.
 
 1. **Archived rows.** No plugin passes `archived` yet; confirm the archived
    glyph belongs on this component rather than in the archived list.
+
+## File openers by name (`PluginFileOpenerRegistration.experimental_filenames`, `experimental_matchFileName`) (`@get-bb/plugin-sdk`, `@get-bb/plugin-sdk/app`)
+
+`experimental_filenames` lets a `fileOpener` claim files by whole name
+(`Dockerfile`, `.env`) or by a pattern where `*` stands for any run of
+characters (`.env.*`, `Dockerfile.*`). Names match without regard to case;
+the collector lowercases them and rejects `/`, `\`, `.`, `..` and entries
+with nothing but `*`, so no opener can claim every file. A file whose name
+some opener claims is routed by name only: bb takes the most specific
+matching entry across every opener (an exact name, else the pattern with the
+most characters besides `*`), and that entry's claimants compete under the
+user's `fileOpener.byFilename` pick for it. Otherwise routing falls back to
+`extensions` and `fileOpener.byExtension` as before.
+
+`experimental_matchFileName(path, names)` is that choice as a pure function:
+the best entry of `names` for the file at `path`, or null. It lives in
+`packages/plugin-sdk/src/file-name-match.ts` and is exported from the root
+entry and `./app`.
+
+**Core callers.** It is the only implementation. Core's
+`getFileOpenerClaim` (`apps/app/src/lib/plugin-slot-resolvers.ts`) calls it
+for automatic routing and for both "Open with" menus (timeline file links and
+`ExperimentalFileLinkMenu`). The File Editor plugin calls it to pick a
+language for the names it claims, so its highlighting agrees with routing.
+
+**Audit before stabilizing.** Whether patterns need more than `*` (VS Code
+also has `?` and `{a,b}`), and whether a name claim should hide extension
+claimants from "Open with" rather than list them after it.
 
 ## `experimental_threadDisplayTitle` / `ExperimentalThreadDisplayTitleInput` (`@get-bb/plugin-sdk`, `@get-bb/plugin-sdk/app`)
 

@@ -7,6 +7,7 @@ import type {
   ConversationView,
   Extension,
   Harness,
+  HarnessInspection,
   ModelRef,
   Report,
   SettledSubmissionRecord,
@@ -118,13 +119,23 @@ export interface TurnAgentInput {
 }
 
 export interface AgentChoices {
-  settingsFor(options: TurnStartParams["options"]): {
+  settingsFor(
+    options: TurnStartParams["options"],
+    current?: ModelRef,
+  ): {
     model: ModelRef;
     thinkingLevel?: ModelThinkingLevel;
     instructions?: string;
   };
   contextWindowOf(model: ModelRef): number | null;
+  sessionOptionsFor?(model: ModelRef): readonly object[];
 }
+
+const SESSION_OPTIONS_STATE = "bb/session-options";
+type ThreadDeltaPayload = Extract<
+  ThreadDelta,
+  { kind: "extension.state" }
+>["payload"];
 
 export function providerThreadIdFor(conversationId: ConversationId): string {
   return `pi-conversation:${conversationId}`;
@@ -226,7 +237,27 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
       model: modelRefFor(options.model),
     }));
   const windowOf = args.agent?.contextWindowOf ?? contextWindowFor;
+  const publishedOptions = new Map<string, string>();
   let disposed = false;
+
+  function publishOptions(threadId: string, model: ModelRef): void {
+    const optionsFor = args.agent?.sessionOptionsFor;
+    if (optionsFor === undefined) {
+      return;
+    }
+    const said = JSON.stringify({ options: optionsFor(model) });
+    if (publishedOptions.get(threadId) === said) {
+      return;
+    }
+    publishedOptions.set(threadId, said);
+    host.emit(threadId, [
+      {
+        kind: "extension.state",
+        extensionKind: SESSION_OPTIONS_STATE,
+        payload: JSON.parse(said) as ThreadDeltaPayload,
+      },
+    ]);
+  }
 
   function workOf(threadId: string): Promise<void> | undefined {
     return runs.get(threadId)?.done ?? compactions.get(threadId);
@@ -553,12 +584,28 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
     return true;
   }
 
+  function foregroundTasks(tasks: HarnessInspection["tasks"]) {
+    const ofJobs = scriptJobTaskIds(tasks);
+    return tasks.filter((task) => !ofJobs.has(task.record.id));
+  }
+
+  async function requestThreadStop(
+    conversationId: ConversationId,
+  ): Promise<void> {
+    args.stops?.request(conversationId);
+    if (!args.stopLeftover) return;
+    const harness = await server.current();
+    const inspection = await harness.inspect(PI_CONTEXT);
+    for (const task of foregroundTasks(inspection.tasks)) {
+      if (task.record.conversationId === conversationId) {
+        args.stopLeftover(task.record.memos);
+      }
+    }
+  }
+
   async function abortUnfollowedWork(harness: Harness): Promise<void> {
     const inspection = await harness.inspect(PI_CONTEXT);
-    const ofJobs = scriptJobTaskIds(inspection.tasks);
-    const tasks = inspection.tasks.filter(
-      (task) => !ofJobs.has(task.record.id),
-    );
+    const tasks = foregroundTasks(inspection.tasks);
     const working = new Set<ConversationId>([
       ...inspection.submissions
         .filter((submission) => submission.status !== "queued")
@@ -833,7 +880,8 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
           `The conversation of thread ${params.threadId} is not in this server's storage`,
         );
       }
-      const settings = settingsFor(params.options);
+      const before = await conversation.agent(PI_CONTEXT);
+      const settings = settingsFor(params.options, before.model);
       const { model } = settings;
       args.stops?.clear(conversation.id);
       args.nested?.clear(conversation.id);
@@ -876,6 +924,7 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
         }),
         startEntryId: record.entry,
       });
+      publishOptions(params.threadId, model);
     },
 
     async recoverThreads(params) {
@@ -915,7 +964,7 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
       if (conversation === undefined) {
         return {};
       }
-      args.stops?.request(conversation.id);
+      await requestThreadStop(conversation.id);
       await conversation.abort(PI_CONTEXT);
       await workOf(params.threadId);
       return {};
@@ -961,7 +1010,7 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
     async threadDeleted(threadId) {
       const conversation = await server.conversationOf(threadId);
       if (conversation !== undefined) {
-        args.stops?.request(conversation.id);
+        await requestThreadStop(conversation.id);
         await args.jobs?.stopAll(conversation.id).catch((error: unknown) => {
           args.log(
             `the background scripts of thread ${threadId} were not stopped`,
@@ -971,6 +1020,7 @@ export function createPiBridge(args: PiBridgeArgs): PiBridge {
         await args.idle?.forget(conversation.id).catch(() => undefined);
       }
       shownCompactions.delete(threadId);
+      publishedOptions.delete(threadId);
       const forgotten = await server.forget(threadId);
       if (forgotten === undefined) {
         return;
