@@ -134,6 +134,26 @@ export const APP_COMMAND_GROUPS: readonly AppCommandGroup[] = [
         "Focus the search field on the Settings page.",
       ),
       command(
+        "theme.toggle",
+        "Toggle light/dark theme",
+        "Switch the appearance between light and dark.",
+      ),
+      command(
+        "theme.useLight",
+        "Use light theme",
+        "Set the appearance to light.",
+      ),
+      command(
+        "theme.useDark",
+        "Use dark theme",
+        "Set the appearance to dark.",
+      ),
+      command(
+        "theme.useSystem",
+        "Use system theme",
+        "Make the appearance follow the system setting.",
+      ),
+      command(
         "sidebar.toggle",
         "Toggle sidebar",
         "Show or hide the app sidebar.",
