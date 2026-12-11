@@ -1,14 +1,20 @@
 import {
   ProtocolError,
   ProtocolErrorCode,
+  SdkHttpError,
   isInputRequiredResult,
 } from "@modelcontextprotocol/client";
 import type {
   CallToolResult,
+  Client,
+  ContentBlock,
   GetPromptResult,
   InputRequiredResult,
   Implementation,
+  Prompt,
   ReadResourceResult,
+  Resource,
+  ResourceTemplateType as ResourceTemplate,
   Tool,
 } from "@modelcontextprotocol/client";
 import {
@@ -26,14 +32,62 @@ import { z } from "zod";
 import type { Scope } from "../access.js";
 import { NeedsSignInError } from "../oauth/errors.js";
 import type { SignInNeed, SignInSubject } from "../oauth/errors.js";
+import type { Resolve } from "../oauth/guard.js";
 import type { SecretBox } from "../secrets.js";
 import type { Principal } from "../tokens.js";
-import { Interactor, UnanswerableError } from "./interact.js";
+import {
+  BUILT_IN_EXTENSIONS,
+  NO_EXTENSIONS,
+  TASKS_EXTENSION,
+  advertisedExtensions,
+  cacheableResult,
+  canonicalExtensions,
+  extensionMethod,
+  forwardedExtensions,
+  jsonObjectSchema,
+} from "./extensions.js";
+import type {
+  ExtensionHandler,
+  ExtensionMethod,
+  Extensions,
+  JsonObject,
+} from "./extensions.js";
+import {
+  Interactor,
+  InterruptedByRestartError,
+  ThreadStoppedError,
+  UnanswerableError,
+} from "./interact.js";
 import type { AskUser, Caller } from "./interact.js";
-import { exposedToolName, slugOfExposedName } from "./names.js";
+import {
+  exposedName,
+  namesOf,
+  parseExposedId,
+  parseExposedUri,
+  slugOfExposedName,
+} from "./names.js";
+import type { ConnectionNames } from "./names.js";
 import { createRequestStateCodec } from "./request-state.js";
+import {
+  TASK_METHODS,
+  TaskQuestions,
+  ThreadTasks,
+  UnanswerableTaskError,
+  createTaskIds,
+  holdTask,
+  isTerminal,
+  missingTasksCapability,
+  parseDetailedTask,
+  taskFields,
+  taskNotFound,
+  taskSchema,
+  toolResultOf,
+} from "./tasks.js";
+import type { SendTask, TaskAsk, TaskMethod } from "./tasks.js";
 import { NO_INPUT, Upstream } from "./upstream.js";
 import type {
+  CallScope,
+  CatalogKind,
   InputCapabilities,
   ProtocolEra,
   UpstreamInfo,
@@ -60,6 +114,8 @@ export interface GatewayOptions {
   askSignIn?: AskSignIn;
   log(event: string, detail?: Record<string, unknown>): void;
 
+  onCatalogChanged?(kind: CatalogKind): void;
+
   parkTtlMs?: number;
 
   callTimeoutMs?: number;
@@ -69,15 +125,35 @@ export interface GatewayOptions {
   sessionIdleMs?: number;
 
   earlyHeadAfterMs?: number;
+
+  taskHoldMs?: number;
+  extensions?: readonly ExtensionHandler[];
   fetch?: typeof fetch;
+  resolve?: Resolve;
   now?: () => number;
+}
+
+export interface CatalogConnection {
+  id: string;
+  slug: string;
+  name: string;
 }
 
 export interface CatalogTool {
   name: string;
-  connection: { id: string; slug: string; name: string };
+  connection: CatalogConnection;
   tool: Tool;
   enabled: boolean;
+}
+
+export interface CatalogEntry<T> {
+  connection: CatalogConnection;
+  item: T;
+}
+
+export interface CatalogFailure {
+  slug: string;
+  error: string;
 }
 
 export function scopeOf(principal: Principal): Scope {
@@ -102,10 +178,23 @@ export interface Gateway {
     options?: { includeDisabled?: boolean },
   ): Promise<{
     tools: CatalogTool[];
-    failed: { slug: string; error: string }[];
+    failed: CatalogFailure[];
   }>;
 
-  toolsChanged(): void;
+  listResources(scope: Scope | null): Promise<{
+    resources: CatalogEntry<Resource>[];
+    templates: CatalogEntry<ResourceTemplate>[];
+    failed: CatalogFailure[];
+  }>;
+
+  listPrompts(scope: Scope | null): Promise<{
+    prompts: CatalogEntry<Prompt>[];
+    failed: CatalogFailure[];
+  }>;
+
+  catalogChanged(): void;
+
+  stopThread(threadId: string): number;
 
   callTool(input: {
     name: string;
@@ -114,9 +203,24 @@ export interface Gateway {
     signal: AbortSignal;
   }): Promise<CallToolResult>;
 
+  readResource(input: {
+    uri: string;
+    principal: Principal;
+    signal: AbortSignal;
+  }): Promise<ReadResourceResult>;
+
+  getPrompt(input: {
+    name: string;
+    arguments: Record<string, string>;
+    principal: Principal;
+    signal: AbortSignal;
+  }): Promise<GetPromptResult>;
+
   probe(target: UpstreamTarget): Promise<ProbeResult>;
 
   forget(connectionId: string): Promise<void>;
+
+  threadEnded(threadId: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -124,6 +228,53 @@ const CLIENT_NAME = "bb-mcp-gateway";
 const CLIENT_CAPABILITIES_KEY = "io.modelcontextprotocol/clientCapabilities";
 const MAX_LEGACY_SESSIONS = 256;
 const KEEP_ALIVE_MS = 20_000;
+const MAX_UPSTREAM_SESSIONS = 64;
+const RESERVED_META_PREFIX = "io.modelcontextprotocol/";
+const LEGACY_RESOURCE_NOT_FOUND = -32002;
+const TASK_QUESTIONS_MAX_AGE_MS = 24 * 60 * 60_000;
+const TASKS_PER_THREAD = 256;
+const NO_QUESTIONS: CallScope = {
+  elicit: async () => ({ action: "cancel" }),
+};
+
+type CreatedTask = CallToolResult & { resultType: "task" };
+
+function isCreatedTask(value: object): value is CreatedTask {
+  return "resultType" in value && value.resultType === "task";
+}
+
+function ownerOf(principal: Principal): string {
+  return principal.threadId === null
+    ? "token:" + principal.tokenId
+    : "thread:" + principal.threadId;
+}
+
+function withTasks(info: UpstreamInfo, extensions: Extensions): Extensions {
+  return info.era === "modern" &&
+    info.capabilities.extensions?.[TASKS_EXTENSION] !== undefined
+    ? { ...extensions, [TASKS_EXTENSION]: {} }
+    : extensions;
+}
+const CORE_METHODS = new Set([
+  "initialize",
+  "ping",
+  "server/discover",
+  "subscriptions/listen",
+  "tools/list",
+  "tools/call",
+  "resources/list",
+  "resources/templates/list",
+  "resources/read",
+  "resources/subscribe",
+  "resources/unsubscribe",
+  "prompts/list",
+  "prompts/get",
+  "completion/complete",
+  "logging/setLevel",
+  "sampling/createMessage",
+  "elicitation/create",
+  "roots/list",
+]);
 
 const requestContextSchema = z.strictObject({
   view: z.discriminatedUnion("kind", [
@@ -146,6 +297,33 @@ function isEventStream(response: Response): boolean {
   return (response.headers.get("content-type") ?? "").startsWith(
     "text/event-stream",
   );
+}
+
+const errorCodeSchema = z.object({ error: z.object({ code: z.number() }) });
+
+async function withMethodNotFoundStatus(response: Response): Promise<Response> {
+  if (
+    response.status !== 200 ||
+    !(response.headers.get("content-type") ?? "").includes("application/json")
+  ) {
+    return response;
+  }
+  const text = await response.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = null;
+  }
+  const parsed = errorCodeSchema.safeParse(body);
+  return new Response(text, {
+    status:
+      parsed.success &&
+      parsed.data.error.code === ProtocolErrorCode.MethodNotFound
+        ? 404
+        : response.status,
+    headers: response.headers,
+  });
 }
 
 async function withEarlyHead(
@@ -217,10 +395,80 @@ async function withEarlyHead(
 }
 
 const declaredInputSchema = z.looseObject({
-  elicitation: z.looseObject({}).optional(),
+  elicitation: z.looseObject({ url: z.looseObject({}).optional() }).optional(),
   sampling: z.looseObject({}).optional(),
   roots: z.looseObject({}).optional(),
+  extensions: z.record(z.string(), jsonObjectSchema).optional(),
 });
+
+function withoutReservedMeta(value: JsonObject): JsonObject {
+  const meta = jsonObjectSchema.safeParse(value._meta);
+  if (!meta.success) return value;
+  const kept = Object.fromEntries(
+    Object.entries(meta.data).filter(
+      ([key]) => !key.startsWith(RESERVED_META_PREFIX),
+    ),
+  );
+  const { _meta: _dropped, ...rest } = value;
+  return Object.keys(kept).length === 0 ? rest : { ...rest, _meta: kept };
+}
+
+function relayedResult(result: JsonObject): JsonObject {
+  const { resultType: _resultType, ...rest } = withoutReservedMeta(result);
+  return rest;
+}
+
+function namespacedBlock(
+  block: ContentBlock,
+  names: ConnectionNames,
+): ContentBlock {
+  if (block.type === "resource_link") {
+    return { ...block, uri: names.uri(block.uri) };
+  }
+  if (block.type === "resource") {
+    return {
+      ...block,
+      resource: { ...block.resource, uri: names.uri(block.resource.uri) },
+    };
+  }
+  return block;
+}
+
+function namespacedToolResult(
+  result: CallToolResult,
+  names: ConnectionNames,
+): CallToolResult {
+  return {
+    ...result,
+    content: result.content.map((block) => namespacedBlock(block, names)),
+  };
+}
+
+function namespacedRead(
+  result: ReadResourceResult,
+  names: ConnectionNames,
+): ReadResourceResult {
+  return {
+    ...result,
+    contents: result.contents.map((entry) => ({
+      ...entry,
+      uri: names.uri(entry.uri),
+    })),
+  };
+}
+
+function namespacedPrompt(
+  result: GetPromptResult,
+  names: ConnectionNames,
+): GetPromptResult {
+  return {
+    ...result,
+    messages: result.messages.map((message) => ({
+      ...message,
+      content: namespacedBlock(message.content, names),
+    })),
+  };
+}
 
 const modernEnvelopeSchema = z.looseObject({
   [CLIENT_CAPABILITIES_KEY]: declaredInputSchema,
@@ -249,10 +497,8 @@ function toolError(text: string): CallToolResult {
   return { content: [{ type: "text", text }], isError: true };
 }
 
-function stillNeedsSignIn(error: NeedsSignInError): CallToolResult {
-  return toolError(
-    `${error.message}. The person was asked in this thread and did not finish signing in; do not call it again until they have.`,
-  );
+function stillNeedsSignIn(error: NeedsSignInError): string {
+  return `${error.message}. The person was asked in this thread and did not finish signing in; do not call it again until they have.`;
 }
 
 async function untilAborted<T>(
@@ -296,6 +542,99 @@ function withoutHeaderAnnotations(tool: Tool): Tool {
     : tool;
 }
 
+type Resolved =
+  | { kind: "aggregate" }
+  | { kind: "connection"; upstream: Upstream; info: UpstreamInfo };
+
+const CATALOG_KINDS: readonly CatalogKind[] = ["tools", "resources", "prompts"];
+
+function connectionOf(target: UpstreamTarget): CatalogConnection {
+  return { id: target.id, slug: target.slug, name: target.name };
+}
+
+function hasKeys(value: object): boolean {
+  return Object.keys(value).length > 0;
+}
+
+function isMethodNotFound(error: unknown): boolean {
+  return (
+    error instanceof ProtocolError &&
+    error.code === ProtocolErrorCode.MethodNotFound
+  );
+}
+
+async function relayRequest(
+  client: Client,
+  connectionName: string,
+  request: { method: string; params: JsonObject },
+  options: { timeout: number; signal: AbortSignal },
+): Promise<JsonObject> {
+  try {
+    return relayedResult(
+      await client.request(request, jsonObjectSchema, options),
+    );
+  } catch (error) {
+    if (isNotImplemented(error)) {
+      throw new ProtocolError(
+        ProtocolErrorCode.MethodNotFound,
+        `${connectionName} does not offer ${request.method}`,
+      );
+    }
+    throw error;
+  }
+}
+
+function mayComplete(capabilities: ServerCapabilities): boolean {
+  return (
+    capabilities.completions !== undefined ||
+    capabilities.prompts !== undefined ||
+    capabilities.resources !== undefined
+  );
+}
+
+function isNotImplemented(error: unknown): boolean {
+  return (
+    isMethodNotFound(error) ||
+    (error instanceof SdkHttpError && error.status === 404)
+  );
+}
+
+function protocolFailure(message: string): never {
+  throw new ProtocolError(ProtocolErrorCode.InternalError, message);
+}
+
+function directFailure(message: string): never {
+  throw new Error(message);
+}
+
+const EXTENSION_LIST_MAX_PAGES = 100;
+
+const pageSchema = z.looseObject({
+  nextCursor: z.string().optional().catch(undefined),
+  ttlMs: z.number().min(0).optional().catch(undefined),
+});
+
+function rejectCursor(cursor: string | undefined): void {
+  if (cursor !== undefined) {
+    throw new ProtocolError(
+      ProtocolErrorCode.InvalidParams,
+      "bb returns every item in one page; this cursor names no page",
+    );
+  }
+}
+
+function directCaller(principal: Principal, signal: AbortSignal): Caller {
+  return {
+    principal,
+    era: "direct",
+    elicitation: false,
+    sampling: false,
+    roots: false,
+    extensions: NO_EXTENSIONS,
+    signal,
+  };
+}
+
 export function createGateway(options: GatewayOptions): Gateway {
   const { log } = options;
   const now = options.now ?? Date.now;
@@ -304,6 +643,16 @@ export function createGateway(options: GatewayOptions): Gateway {
   const connectTimeoutMs = options.connectTimeoutMs ?? 30_000;
   const sessionIdleMs = options.sessionIdleMs ?? 30 * 60_000;
   const earlyHeadAfterMs = options.earlyHeadAfterMs ?? 1_000;
+  const taskHoldMs = options.taskHoldMs ?? 6 * 60 * 60_000;
+  const taskIds = createTaskIds(
+    options.box.deriveKey("bb-mcp-gateway/task-ids"),
+  );
+  const taskQuestions = new TaskQuestions({
+    maxAgeMs: TASK_QUESTIONS_MAX_AGE_MS,
+    now,
+  });
+  const threadTasks = new ThreadTasks({ maxPerThread: TASKS_PER_THREAD });
+  const handlers = options.extensions ?? BUILT_IN_EXTENSIONS;
   const clientInfo: Implementation = {
     name: CLIENT_NAME,
     version: options.version,
@@ -311,6 +660,7 @@ export function createGateway(options: GatewayOptions): Gateway {
   const codec = createRequestStateCodec(options.box, now);
   const interactorOptions = {
     codec,
+    bootId: randomUUID(),
     askUser: options.askUser,
     parkTtlMs,
     requestTimeoutMs: callTimeoutMs,
@@ -335,8 +685,21 @@ export function createGateway(options: GatewayOptions): Gateway {
   >();
 
   const callerSessions = new Map<string, Map<string, Upstream>>();
-  const staleTools = new Set<string>();
+  const stale: Record<CatalogKind, Set<string>> = {
+    tools: new Set(),
+    resources: new Set(),
+    prompts: new Set(),
+  };
   const sessions = new Map<string, LegacySession>();
+
+  const markStale = (connectionId: string): void => {
+    for (const kind of CATALOG_KINDS) stale[kind].add(connectionId);
+  };
+  const refreshOption = (
+    kind: CatalogKind,
+    connectionId: string,
+  ): { cacheMode?: "refresh" } =>
+    stale[kind].delete(connectionId) ? { cacheMode: "refresh" } : {};
 
   const fingerprint = (target: UpstreamTarget): string =>
     JSON.stringify([
@@ -345,6 +708,11 @@ export function createGateway(options: GatewayOptions): Gateway {
       target.era,
       Object.entries(target.headers).sort(),
     ]);
+
+  const transportOptions = {
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.resolve === undefined ? {} : { resolve: options.resolve }),
+  };
 
   function upstreamFor(target: UpstreamTarget): Upstream {
     const held = upstreams.get(target.id);
@@ -357,15 +725,16 @@ export function createGateway(options: GatewayOptions): Gateway {
     const upstream = new Upstream(target, {
       clientInfo,
       declares: NO_INPUT,
+      extensions: NO_EXTENSIONS,
       watchCatalog: true,
       requestTimeoutMs: connectTimeoutMs,
       onCatalogChanged: (kind) => {
-        if (kind === "tools") staleTools.add(target.id);
+        stale[kind].add(target.id);
         announce(kind);
       },
-      onClosed: () => staleTools.add(target.id),
+      onClosed: () => markStale(target.id),
       log,
-      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      ...transportOptions,
     });
     upstreams.set(target.id, { fingerprint: print, upstream });
     return upstream;
@@ -378,19 +747,37 @@ export function createGateway(options: GatewayOptions): Gateway {
     callerSessions.delete(connectionId);
   }
 
+  function visibleTarget(
+    scope: Scope | null,
+    slug: string | null,
+  ): UpstreamTarget | undefined {
+    return slug === null
+      ? undefined
+      : options.connections(scope).find((candidate) => candidate.slug === slug);
+  }
+
   async function sessionFor(
     shared: Upstream,
     principal: Principal,
     declaresFor: (serverEra: ProtocolEra) => InputCapabilities,
+    extensionsFor: (info: UpstreamInfo) => Extensions = () => NO_EXTENSIONS,
   ): Promise<Upstream> {
     await shared.client();
-    const era = shared.info?.era;
-    if (era === undefined) throw new Error("the connection is not open");
+    const { info } = shared;
+    if (info === null) throw new Error("the connection is not open");
+    const { era } = info;
     const declares = declaresFor(era);
-    const flags = [declares.elicitation, declares.sampling, declares.roots]
+    const extensions = extensionsFor(info);
+    const flags = [
+      declares.elicitation,
+      declares.urlElicitation,
+      declares.sampling,
+      declares.roots,
+    ]
       .map(Number)
       .join("");
-    if (era === "modern" && flags === "000") return shared;
+    const declared = hasKeys(extensions) ? canonicalExtensions(extensions) : "";
+    if (era === "modern" && flags === "0000" && declared === "") return shared;
     const { target } = shared;
     let sessionsOfConnection = callerSessions.get(target.id);
     if (sessionsOfConnection === undefined) {
@@ -404,20 +791,35 @@ export function createGateway(options: GatewayOptions): Gateway {
         void session.close();
       }
     }
-    const key = era === "legacy" ? `${principal.tokenId}|${flags}` : flags;
+    const key =
+      era === "legacy"
+        ? `${principal.tokenId}|${flags}|${declared}`
+        : `${flags}|${declared}`;
     let session = sessionsOfConnection.get(key);
     if (session === undefined) {
+      if (sessionsOfConnection.size >= MAX_UPSTREAM_SESSIONS) {
+        let oldest: [string, Upstream] | undefined;
+        for (const entry of sessionsOfConnection) {
+          if (oldest === undefined || entry[1].idleSince < oldest[1].idleSince)
+            oldest = entry;
+        }
+        if (oldest !== undefined && oldest[1].idleSince < Date.now()) {
+          sessionsOfConnection.delete(oldest[0]);
+          void oldest[1].close();
+        }
+      }
       session = new Upstream(
         { ...target, era },
         {
           clientInfo,
           declares,
+          extensions,
           watchCatalog: false,
           requestTimeoutMs: connectTimeoutMs,
           onCatalogChanged: () => undefined,
           onClosed: () => undefined,
           log,
-          ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+          ...transportOptions,
         },
       );
       sessionsOfConnection.set(key, session);
@@ -425,14 +827,74 @@ export function createGateway(options: GatewayOptions): Gateway {
     return session;
   }
 
+  async function relayClient(
+    upstream: Upstream,
+    principal: Principal,
+    extensions: Extensions,
+  ): Promise<Client> {
+    if (!hasKeys(extensions)) return upstream.client();
+    return (
+      await sessionFor(
+        upstream,
+        principal,
+        () => NO_INPUT,
+        () => extensions,
+      )
+    ).client();
+  }
+
+  const forwardOf =
+    (view: Resolved["kind"], caller: Caller) =>
+    (info: UpstreamInfo): Extensions =>
+      view === "aggregate"
+        ? forwardedExtensions(
+            handlers,
+            caller.extensions,
+            info.capabilities.extensions,
+          )
+        : caller.extensions;
+
   async function upstreamTools(upstream: Upstream): Promise<Tool[]> {
     const client = await upstream.client();
-    const refresh = staleTools.delete(upstream.target.id);
     const { tools } = await client.listTools(undefined, {
       timeout: connectTimeoutMs,
-      ...(refresh ? { cacheMode: "refresh" as const } : {}),
+      ...refreshOption("tools", upstream.target.id),
     });
     return tools;
+  }
+
+  async function upstreamResources(
+    upstream: Upstream,
+  ): Promise<{ resources: Resource[]; templates: ResourceTemplate[] }> {
+    const client = await upstream.client();
+    if (upstream.info?.capabilities.resources === undefined) {
+      return { resources: [], templates: [] };
+    }
+    const listOptions = {
+      timeout: connectTimeoutMs,
+      ...refreshOption("resources", upstream.target.id),
+    };
+    const [listed, templates] = await Promise.all([
+      client.listResources(undefined, listOptions),
+      client
+        .listResourceTemplates(undefined, listOptions)
+        .then((result) => result.resourceTemplates)
+        .catch((error: unknown) => {
+          if (isMethodNotFound(error)) return [];
+          throw error;
+        }),
+    ]);
+    return { resources: listed.resources, templates };
+  }
+
+  async function upstreamPrompts(upstream: Upstream): Promise<Prompt[]> {
+    const client = await upstream.client();
+    if (upstream.info?.capabilities.prompts === undefined) return [];
+    const { prompts } = await client.listPrompts(undefined, {
+      timeout: connectTimeoutMs,
+      ...refreshOption("prompts", upstream.target.id),
+    });
+    return prompts;
   }
 
   const disabledTools = (
@@ -444,34 +906,20 @@ export function createGateway(options: GatewayOptions): Gateway {
     return disabledTools([connectionId]).get(connectionId)?.has(tool) ?? false;
   }
 
-  async function listTools(
+  async function collect<T>(
     scope: Scope | null,
-    listOptions: { includeDisabled?: boolean } = {},
-  ): ReturnType<Gateway["listTools"]> {
+    fetchOne: (upstream: Upstream, target: UpstreamTarget) => Promise<T[]>,
+  ): Promise<{ items: T[]; failed: CatalogFailure[] }> {
     const targets = options.connections(scope);
-    const off = disabledTools(targets.map((target) => target.id));
     const settled = await Promise.allSettled(
-      targets.map(async (target) => {
-        const tools = await upstreamTools(upstreamFor(target));
-        const disabled = off.get(target.id);
-        return tools
-          .map((tool): CatalogTool => ({
-            name: exposedToolName(target.slug, tool.name),
-            connection: { id: target.id, slug: target.slug, name: target.name },
-            tool,
-            enabled: disabled?.has(tool.name) !== true,
-          }))
-          .filter(
-            (entry) => listOptions.includeDisabled === true || entry.enabled,
-          );
-      }),
+      targets.map((target) => fetchOne(upstreamFor(target), target)),
     );
-    const tools: CatalogTool[] = [];
-    const failed: { slug: string; error: string }[] = [];
+    const items: T[] = [];
+    const failed: CatalogFailure[] = [];
     settled.forEach((result, index) => {
       const target = targets[index];
       if (target === undefined) return;
-      if (result.status === "fulfilled") tools.push(...result.value);
+      if (result.status === "fulfilled") items.push(...result.value);
       else {
         failed.push({ slug: target.slug, error: errorText(result.reason) });
         log("upstream-list-failed", {
@@ -480,30 +928,246 @@ export function createGateway(options: GatewayOptions): Gateway {
         });
       }
     });
-    return { tools, failed };
+    return { items, failed };
+  }
+
+  async function listTools(
+    scope: Scope | null,
+    listOptions: { includeDisabled?: boolean } = {},
+  ): ReturnType<Gateway["listTools"]> {
+    const off = disabledTools(
+      options.connections(scope).map((target) => target.id),
+    );
+    const { items, failed } = await collect(scope, async (upstream, target) => {
+      const tools = await upstreamTools(upstream);
+      const disabled = off.get(target.id);
+      return tools
+        .map((tool): CatalogTool => ({
+          name: exposedName(target.slug, tool.name),
+          connection: connectionOf(target),
+          tool,
+          enabled: disabled?.has(tool.name) !== true,
+        }))
+        .filter(
+          (entry) => listOptions.includeDisabled === true || entry.enabled,
+        );
+    });
+    return { tools: items, failed };
+  }
+
+  async function listResources(
+    scope: Scope | null,
+  ): ReturnType<Gateway["listResources"]> {
+    const { items, failed } = await collect(scope, async (upstream, target) => {
+      const names = namesOf(target.slug);
+      const connection = connectionOf(target);
+      const { resources, templates } = await upstreamResources(upstream);
+      return [
+        {
+          resources: resources.map((item) => ({
+            connection,
+            item: { ...item, uri: names.uri(item.uri) },
+          })),
+          templates: templates.map((item) => ({
+            connection,
+            item: { ...item, uriTemplate: names.uri(item.uriTemplate) },
+          })),
+        },
+      ];
+    });
+    return {
+      resources: items.flatMap((entry) => entry.resources),
+      templates: items.flatMap((entry) => entry.templates),
+      failed,
+    };
+  }
+
+  async function listPrompts(
+    scope: Scope | null,
+  ): ReturnType<Gateway["listPrompts"]> {
+    const { items, failed } = await collect(scope, async (upstream, target) => {
+      const connection = connectionOf(target);
+      return (await upstreamPrompts(upstream)).map((prompt) => ({
+        connection,
+        item: {
+          ...prompt,
+          name: exposedName(target.slug, prompt.name),
+          title: prompt.title ?? `${target.name}: ${prompt.name}`,
+        },
+      }));
+    });
+    return { prompts: items, failed };
   }
 
   async function resolveExposed(
     name: string,
     scope: Scope,
   ): Promise<{ upstream: Upstream; tool: Tool } | null> {
-    const slug = slugOfExposedName(name);
-    const target = options
-      .connections(scope)
-      .find((candidate) => candidate.slug === slug);
+    const target = visibleTarget(scope, slugOfExposedName(name));
     if (target === undefined) return null;
     const upstream = upstreamFor(target);
     const find = async (): Promise<Tool | undefined> =>
       (await upstreamTools(upstream)).find(
-        (tool) => exposedToolName(target.slug, tool.name) === name,
+        (tool) => exposedName(target.slug, tool.name) === name,
       );
     let tool = await find();
     if (tool === undefined) {
-      staleTools.add(target.id);
+      stale.tools.add(target.id);
       tool = await find();
     }
     if (tool === undefined || isToolOff(target.id, tool.name)) return null;
     return { upstream, tool };
+  }
+
+  async function resolveUri(
+    exposed: string,
+    scope: Scope,
+  ): Promise<{
+    upstream: Upstream;
+    uri: string;
+    names: ConnectionNames;
+  } | null> {
+    const parsed = parseExposedUri(exposed);
+    const target = visibleTarget(scope, parsed?.slug ?? null);
+    if (parsed === null || target === undefined) return null;
+    const upstream = upstreamFor(target);
+    await upstream.client();
+    if (upstream.info?.capabilities.resources === undefined) return null;
+    return { upstream, uri: parsed.uri, names: namesOf(target.slug) };
+  }
+
+  async function resolvePrompt(
+    exposed: string,
+    scope: Scope,
+  ): Promise<{
+    upstream: Upstream;
+    prompt: Prompt;
+    names: ConnectionNames;
+  } | null> {
+    const target = visibleTarget(scope, slugOfExposedName(exposed));
+    if (target === undefined) return null;
+    const upstream = upstreamFor(target);
+    const find = async (): Promise<Prompt | undefined> =>
+      (await upstreamPrompts(upstream)).find(
+        (prompt) => exposedName(target.slug, prompt.name) === exposed,
+      );
+    let prompt = await find();
+    if (prompt === undefined) {
+      stale.prompts.add(target.id);
+      prompt = await find();
+    }
+    return prompt === undefined
+      ? null
+      : { upstream, prompt, names: namesOf(target.slug) };
+  }
+
+  function taskSender(
+    upstream: Upstream,
+    caller: Caller,
+    forward: (info: UpstreamInfo) => Extensions,
+  ): SendTask {
+    return async (method, params, signal) => {
+      const session = await sessionFor(
+        upstream,
+        caller.principal,
+        (serverEra) => toolCalls.declaresFor(caller, serverEra),
+        (info) => withTasks(info, forward(info)),
+      );
+      return session.call(NO_QUESTIONS, (client) =>
+        relayRequest(
+          client,
+          upstream.target.name,
+          { method, params },
+          { timeout: connectTimeoutMs, signal },
+        ),
+      );
+    };
+  }
+
+  function askerFor(caller: Caller, target: UpstreamTarget): TaskAsk | null {
+    const { threadId } = caller.principal;
+    const { askUser } = options;
+    if (threadId !== null && askUser !== undefined) {
+      return (params, signal) =>
+        askUser({
+          threadId,
+          connection: connectionOf(target),
+          params,
+          signal,
+        });
+    }
+    const { push } = caller;
+    if (caller.era === "legacy" && caller.elicitation && push !== undefined) {
+      return (params, signal) => push(params, signal);
+    }
+    return null;
+  }
+
+  async function settleTask(
+    upstream: Upstream,
+    captured: JsonObject,
+    caller: Caller,
+    forward: (info: UpstreamInfo) => Extensions,
+    names: ConnectionNames | null,
+  ): Promise<CallToolResult | CreatedTask> {
+    const { target } = upstream;
+    const parsed = taskSchema.safeParse(captured);
+    if (!parsed.success) {
+      return toolError(`${target.name} answered with a task bb cannot read`);
+    }
+    const task = parsed.data;
+    const send = taskSender(upstream, caller, forward);
+    const { principal } = caller;
+    if (
+      caller.era === "modern" &&
+      caller.extensions[TASKS_EXTENSION] !== undefined
+    ) {
+      const exposed = taskIds.expose({
+        owner: ownerOf(principal),
+        connectionId: target.id,
+        taskId: task.taskId,
+      });
+      if (principal.threadId !== null) {
+        threadTasks.add(
+          principal.threadId,
+          `${target.id}|${task.taskId}`,
+          async () => {
+            await send(
+              "tasks/cancel",
+              { taskId: task.taskId },
+              AbortSignal.timeout(connectTimeoutMs),
+            );
+          },
+        );
+      }
+      log("task-relayed", { slug: target.slug });
+      return {
+        resultType: "task",
+        content: [],
+        ...taskFields(task),
+        taskId: names === null ? exposed : names.id(exposed),
+      };
+    }
+    log("task-held", { slug: target.slug });
+    try {
+      return await holdTask({
+        task,
+        connectionName: target.name,
+        send,
+        ask: askerFor(caller, target),
+        signal: caller.signal,
+        holdMs: taskHoldMs,
+        now,
+      });
+    } catch (error) {
+      if (error instanceof UnanswerableTaskError) {
+        if (caller.era === "modern")
+          throw missingTasksCapability(error.message);
+        return toolError(error.message);
+      }
+      if (error instanceof NeedsSignInError) throw new Error(error.message);
+      throw error;
+    }
   }
 
   async function runTool(
@@ -511,12 +1175,19 @@ export function createGateway(options: GatewayOptions): Gateway {
     tool: { name: string; definition: Tool | undefined },
     args: Record<string, unknown>,
     caller: Caller,
-  ): Promise<Awaited<ReturnType<Interactor<CallToolResult>["run"]>>> {
+    forward: (info: UpstreamInfo) => Extensions,
+    names: ConnectionNames | null,
+  ): Promise<CallToolResult | InputRequiredResult | CreatedTask> {
+    const session = await sessionFor(
+      upstream,
+      caller.principal,
+      (serverEra) => toolCalls.declaresFor(caller, serverEra),
+      (info) => withTasks(info, forward(info)),
+    );
+    let answer: CallToolResult | InputRequiredResult;
     try {
-      return await toolCalls.run(
-        await sessionFor(upstream, caller.principal, (serverEra) =>
-          toolCalls.declaresFor(caller, serverEra),
-        ),
+      answer = await toolCalls.run(
+        session,
         {
           params: { name: tool.name, arguments: args },
           run: (client, retry, requestOptions) =>
@@ -537,23 +1208,206 @@ export function createGateway(options: GatewayOptions): Gateway {
       if (error instanceof UnanswerableError && caller.era !== "modern") {
         return toolError(error.message);
       }
+      if (
+        error instanceof InterruptedByRestartError ||
+        error instanceof ThreadStoppedError
+      ) {
+        return toolError(error.message);
+      }
       throw error;
     }
+    if (isInputRequiredResult(answer)) return answer;
+    const captured = session.takeTask(answer);
+    return captured === null
+      ? answer
+      : settleTask(upstream, captured, caller, forward, names);
   }
 
-  async function withSignIn<R extends CallToolResult | InputRequiredResult>(
+  async function taskRequest(
+    resolved: Resolved,
+    method: TaskMethod,
+    params: JsonObject,
+    caller: Caller,
+    inputResponses: unknown,
+  ): Promise<JsonObject> {
+    if (caller.extensions[TASKS_EXTENSION] === undefined) {
+      throw missingTasksCapability("Missing required client capability");
+    }
+    const sent = withoutReservedMeta(params);
+    const exposed = sent.taskId;
+    if (typeof exposed !== "string") {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        "taskId must be a string",
+      );
+    }
+    const { principal } = caller;
+    let target: UpstreamTarget | undefined;
+    let held: string | null;
+    if (resolved.kind === "aggregate") {
+      const parsed = parseExposedId(exposed);
+      target = visibleTarget(scopeOf(principal), parsed?.slug ?? null);
+      held = parsed?.id ?? null;
+    } else {
+      target = resolved.upstream.target;
+      held = exposed;
+    }
+    const taskId =
+      target === undefined || held === null
+        ? null
+        : taskIds.open({
+            owner: ownerOf(principal),
+            connectionId: target.id,
+            exposed: held,
+          });
+    if (target === undefined || taskId === null) throw taskNotFound();
+    const upstream =
+      resolved.kind === "connection" ? resolved.upstream : upstreamFor(target);
+    const send = taskSender(upstream, caller, forwardOf(resolved.kind, caller));
+    const key = `${target.id}|${taskId}`;
+    const { threadId } = principal;
+    if (method === "tasks/cancel") {
+      taskQuestions.forget(key);
+      if (threadId !== null) threadTasks.remove(threadId, key);
+      return send(method, { ...sent, taskId }, caller.signal);
+    }
+    if (method === "tasks/update") {
+      return send(
+        method,
+        {
+          ...sent,
+          taskId,
+          inputResponses: jsonObjectSchema.parse(inputResponses ?? {}),
+        },
+        caller.signal,
+      );
+    }
+    const task = parseDetailedTask(
+      await send(method, { ...sent, taskId }, caller.signal),
+      target.name,
+    );
+    if (isTerminal(task) && threadId !== null)
+      threadTasks.remove(threadId, key);
+    const ask = threadId === null ? null : askerFor(caller, target);
+    const slug = target.slug;
+    const shown =
+      ask === null
+        ? task
+        : taskQuestions.intercept({
+            key,
+            task,
+            ask,
+            answer: async (inputKey, answer) => {
+              await send(
+                "tasks/update",
+                {
+                  taskId,
+                  inputResponses: {
+                    [inputKey]: jsonObjectSchema.parse(answer),
+                  },
+                },
+                AbortSignal.timeout(connectTimeoutMs),
+              );
+            },
+            failed: (error) =>
+              log("task-answer-failed", { slug, error: errorText(error) }),
+          });
+    const { requestState: _state, result, ...fields } = shown;
+    const toolResult =
+      result === undefined || resolved.kind === "connection"
+        ? null
+        : toolResultOf(result);
+    const namespaced =
+      result === undefined
+        ? {}
+        : {
+            result:
+              toolResult === null
+                ? result
+                : jsonObjectSchema.parse(
+                    namespacedToolResult(toolResult, namesOf(slug)),
+                  ),
+          };
+    return jsonObjectSchema.parse({
+      ...fields,
+      ...namespaced,
+      taskId: exposed,
+    });
+  }
+
+  async function readThrough(
+    upstream: Upstream,
+    uri: string,
+    caller: Caller,
+    forward: (info: UpstreamInfo) => Extensions,
+  ): Promise<ReadResourceResult | InputRequiredResult> {
+    return resourceReads.run(
+      await sessionFor(
+        upstream,
+        caller.principal,
+        (serverEra) => resourceReads.declaresFor(caller, serverEra),
+        forward,
+      ),
+      {
+        params: { uri },
+        run: (client, retry, requestOptions) =>
+          client.readResource(
+            { uri, ...retry },
+            {
+              ...requestOptions,
+              allowInputRequired: true,
+              cacheMode: "bypass",
+            },
+          ),
+      },
+      caller,
+    );
+  }
+
+  async function promptThrough(
+    upstream: Upstream,
+    name: string,
+    args: Record<string, string> | undefined,
+    caller: Caller,
+    forward: (info: UpstreamInfo) => Extensions,
+  ): Promise<GetPromptResult | InputRequiredResult> {
+    return promptGets.run(
+      await sessionFor(
+        upstream,
+        caller.principal,
+        (serverEra) => promptGets.declaresFor(caller, serverEra),
+        forward,
+      ),
+      {
+        params: { name, arguments: args },
+        run: (client, retry, requestOptions) =>
+          client.getPrompt(
+            {
+              name,
+              ...(args === undefined ? {} : { arguments: args }),
+              ...retry,
+            },
+            { ...requestOptions, allowInputRequired: true },
+          ),
+      },
+      caller,
+    );
+  }
+
+  async function withSignIn<R>(
     principal: Principal,
     signal: AbortSignal,
-    tool: string,
+    subject: string,
     attempt: () => Promise<R>,
-  ): Promise<R | CallToolResult> {
+    failed: (message: string) => R,
+  ): Promise<R> {
     try {
       return await attempt();
     } catch (error) {
       if (!(error instanceof NeedsSignInError)) throw error;
       const { threadId } = principal;
       if (options.askSignIn === undefined || threadId === null) {
-        return toolError(error.message);
+        return failed(error.message);
       }
       log("sign-in-asked", { slug: error.connection.slug, need: error.need });
       const done = await untilAborted(
@@ -565,42 +1419,196 @@ export function createGateway(options: GatewayOptions): Gateway {
             name: error.connection.name,
           },
           need: error.need,
-          tool,
+          tool: subject,
         }),
         signal,
       );
-      if (!done) return stillNeedsSignIn(error);
+      if (!done) return failed(stillNeedsSignIn(error));
       try {
         return await attempt();
       } catch (again) {
-        if (again instanceof NeedsSignInError) return stillNeedsSignIn(again);
+        if (again instanceof NeedsSignInError)
+          return failed(stillNeedsSignIn(again));
         throw again;
       }
     }
   }
 
+  async function routeExtension(
+    handler: ExtensionHandler,
+    method: string,
+    spec: ExtensionMethod,
+    params: JsonObject,
+    caller: Caller,
+  ): Promise<JsonObject> {
+    const scope = scopeOf(caller.principal);
+    const sent = withoutReservedMeta(params);
+    const offering = async (
+      target: UpstreamTarget,
+    ): Promise<Upstream | null> => {
+      const upstream = upstreamFor(target);
+      await upstream.client();
+      const settings = upstream.info?.capabilities.extensions?.[handler.id];
+      return settings !== undefined && (spec.offered?.(settings) ?? true)
+        ? upstream
+        : null;
+    };
+    const send = async (
+      upstream: Upstream,
+      requestParams: JsonObject,
+    ): Promise<JsonObject> => {
+      const client = await relayClient(
+        upstream,
+        caller.principal,
+        forwardedExtensions(
+          handlers,
+          caller.extensions,
+          upstream.info?.capabilities.extensions,
+        ),
+      );
+      return relayRequest(
+        client,
+        upstream.target.name,
+        { method, params: requestParams },
+        { timeout: callTimeoutMs, signal: caller.signal },
+      );
+    };
+    const { route } = spec;
+    if (route.kind === "every") {
+      rejectCursor(typeof sent.cursor === "string" ? sent.cursor : undefined);
+      const targets = options.connections(scope);
+      const ttls: number[] = [];
+      const settled = await Promise.allSettled(
+        targets.map(async (target) => {
+          const upstream = await offering(target);
+          if (upstream === null) return [];
+          const names = namesOf(target.slug);
+          const items: JsonObject[] = [];
+          let cursor: string | undefined;
+          for (let page = 0; page < EXTENSION_LIST_MAX_PAGES; page += 1) {
+            const result = pageSchema.parse(
+              await send(
+                upstream,
+                cursor === undefined ? sent : { ...sent, cursor },
+              ),
+            );
+            const listed = z
+              .array(jsonObjectSchema)
+              .safeParse(result[route.list]);
+            if (listed.success) {
+              items.push(
+                ...listed.data.map((entry) => route.item(entry, names)),
+              );
+            }
+            if (result.ttlMs !== undefined) ttls.push(result.ttlMs);
+            cursor = result.nextCursor;
+            if (cursor === undefined) break;
+          }
+          return items;
+        }),
+      );
+      settled.forEach((result, index) => {
+        if (result.status === "rejected") {
+          log("upstream-extension-failed", {
+            slug: targets[index]?.slug,
+            method,
+            error: errorText(result.reason),
+          });
+        }
+      });
+      return {
+        [route.list]: settled.flatMap((result) =>
+          result.status === "fulfilled" ? result.value : [],
+        ),
+        ttlMs: ttls.length === 0 ? 0 : Math.min(...ttls),
+        cacheScope: "private",
+      };
+    }
+    const exposed = sent[route.param];
+    const parsed =
+      typeof exposed !== "string"
+        ? null
+        : route.kind === "uri"
+          ? parseExposedUri(exposed)
+          : parseExposedId(exposed);
+    const target = visibleTarget(scope, parsed?.slug ?? null);
+    if (parsed === null || target === undefined) {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        `${route.param} names nothing bb can reach: ${String(exposed)}`,
+      );
+    }
+    const upstream = await offering(target);
+    if (upstream === null) {
+      throw new ProtocolError(
+        ProtocolErrorCode.MethodNotFound,
+        `${target.name} does not offer ${method}`,
+      );
+    }
+    const value = "uri" in parsed ? parsed.uri : parsed.id;
+    const result = await send(upstream, { ...sent, [route.param]: value });
+    const renamed = route.result?.(result, namesOf(target.slug)) ?? result;
+    return spec.cacheable === true
+      ? cacheableResult(renamed, "private")
+      : renamed;
+  }
+
+  async function capabilitiesFor(
+    resolved: Resolved,
+    principal: Principal,
+    exact: boolean,
+  ): Promise<ServerCapabilities> {
+    if (resolved.kind === "connection") {
+      const offered = resolved.info.capabilities;
+      return {
+        ...(offered.tools === undefined
+          ? {}
+          : { tools: { listChanged: true } }),
+        ...(offered.resources === undefined
+          ? {}
+          : { resources: { listChanged: true } }),
+        ...(offered.prompts === undefined
+          ? {}
+          : { prompts: { listChanged: true } }),
+        ...(mayComplete(offered) ? { completions: {} } : {}),
+        ...(offered.extensions === undefined || !hasKeys(offered.extensions)
+          ? {}
+          : { extensions: offered.extensions }),
+      };
+    }
+    const always: ServerCapabilities = {
+      tools: { listChanged: true },
+      resources: { listChanged: true },
+      prompts: { listChanged: true },
+      completions: {},
+    };
+    if (!exact) return always;
+    const settled = await Promise.allSettled(
+      options.connections(scopeOf(principal)).map(async (target) => {
+        const upstream = upstreamFor(target);
+        await upstream.client();
+        return upstream.info;
+      }),
+    );
+    const infos = settled.flatMap((result) =>
+      result.status === "fulfilled" && result.value !== null
+        ? [result.value]
+        : [],
+    );
+    const extensions = advertisedExtensions(
+      handlers,
+      infos.map((info) => info.capabilities.extensions),
+    );
+    return hasKeys(extensions) ? { ...always, extensions } : always;
+  }
+
   function buildServer(
-    resolved:
-      | { kind: "aggregate" }
-      | { kind: "connection"; upstream: Upstream; info: UpstreamInfo },
+    resolved: Resolved,
     era: ProtocolEra,
     principal: Principal,
+    capabilities: ServerCapabilities,
   ): Server {
-    const capabilities: ServerCapabilities =
-      resolved.kind === "aggregate"
-        ? { tools: { listChanged: true } }
-        : {
-            ...(resolved.info.capabilities.tools === undefined
-              ? {}
-              : { tools: { listChanged: true } }),
-            ...(resolved.info.capabilities.resources === undefined
-              ? {}
-              : { resources: { listChanged: true } }),
-            ...(resolved.info.capabilities.prompts === undefined
-              ? {}
-              : { prompts: { listChanged: true } }),
-            completions: {},
-          };
+    const scope = scopeOf(principal);
     const server = new Server(
       resolved.kind === "aggregate"
         ? { name: "bb", title: "bb MCP connections", version: options.version }
@@ -613,7 +1621,7 @@ export function createGateway(options: GatewayOptions): Gateway {
         capabilities,
         instructions:
           resolved.kind === "aggregate"
-            ? "Tools from the MCP servers connected to bb. Each tool name starts with its connection's short name."
+            ? "Tools, resources and prompts from the MCP servers connected to bb. Each tool and prompt name starts with its connection's short name, and each resource address names its connection."
             : resolved.info.instructions,
       },
     );
@@ -634,11 +1642,22 @@ export function createGateway(options: GatewayOptions): Gateway {
         principal,
         era,
         elicitation: declared?.elicitation !== undefined,
+        urlElicitation: declared?.elicitation?.url !== undefined,
         sampling: declared?.sampling !== undefined,
         roots: declared?.roots !== undefined,
+        extensions: declared?.extensions ?? NO_EXTENSIONS,
         signal: request.signal,
         ...(era === "legacy"
-          ? { push: (params) => request.elicitInput(params) }
+          ? {
+              push: (params, signal) => request.elicitInput(params, { signal }),
+              completeElicitation: (elicitationId) =>
+                void request
+                  .notify({
+                    method: "notifications/elicitation/complete",
+                    params: { elicitationId },
+                  })
+                  .catch(() => undefined),
+            }
           : {}),
         ...(token === undefined
           ? {}
@@ -669,11 +1688,40 @@ export function createGateway(options: GatewayOptions): Gateway {
           requiredCapabilities: { elicitation: {} },
         },
       );
+    const guard = async <T>(run: () => Promise<T>): Promise<T> => {
+      try {
+        return await run();
+      } catch (error) {
+        if (error instanceof UnanswerableError) throw missingElicitation(error);
+        if (
+          error instanceof InterruptedByRestartError ||
+          error instanceof ThreadStoppedError
+        ) {
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidParams,
+            error.message,
+          );
+        }
+        if (
+          era === "modern" &&
+          error instanceof ProtocolError &&
+          error.code === LEGACY_RESOURCE_NOT_FOUND
+        ) {
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidParams,
+            error.message,
+            error.data,
+          );
+        }
+        throw error;
+      }
+    };
+    const relayOptions = { timeout: connectTimeoutMs };
 
     if (capabilities.tools !== undefined) {
-      server.setRequestHandler("tools/list", async (request) => {
+      server.setRequestHandler("tools/list", async (request, context) => {
         if (resolved.kind === "aggregate") {
-          const { tools } = await listTools(scopeOf(principal));
+          const { tools } = await listTools(scope);
           return {
             tools: tools.map(({ name, connection, tool }) => ({
               ...withoutHeaderAnnotations(tool),
@@ -682,10 +1730,12 @@ export function createGateway(options: GatewayOptions): Gateway {
             })),
           };
         }
-        const client = await resolved.upstream.client();
-        const listed = await client.listTools(request.params, {
-          timeout: connectTimeoutMs,
-        });
+        const client = await relayClient(
+          resolved.upstream,
+          principal,
+          callerOf(context).extensions,
+        );
+        const listed = await client.listTools(request.params, relayOptions);
         const off = disabledTools([resolved.upstream.target.id]).get(
           resolved.upstream.target.id,
         );
@@ -696,21 +1746,18 @@ export function createGateway(options: GatewayOptions): Gateway {
               tools: listed.tools.filter((tool) => !off.has(tool.name)),
             };
       });
-      server.setRequestHandler("tools/call", async (request, context) => {
+      server.setRequestHandler("tools/call", (request, context) => {
         const args = request.params.arguments ?? {};
         const caller = callerOf(context);
-        try {
-          return await withSignIn(
+        return guard(() =>
+          withSignIn(
             principal,
             caller.signal,
             request.params.name,
             async () => {
               const found =
                 resolved.kind === "aggregate"
-                  ? await resolveExposed(
-                      request.params.name,
-                      scopeOf(principal),
-                    )
+                  ? await resolveExposed(request.params.name, scope)
                   : isToolOff(resolved.upstream.target.id, request.params.name)
                     ? null
                     : {
@@ -725,7 +1772,7 @@ export function createGateway(options: GatewayOptions): Gateway {
                   `Unknown tool: ${request.params.name}`,
                 );
               }
-              return runTool(
+              const answer = await runTool(
                 found.upstream,
                 {
                   name: found.tool?.name ?? request.params.name,
@@ -733,104 +1780,290 @@ export function createGateway(options: GatewayOptions): Gateway {
                 },
                 args,
                 caller,
+                forwardOf(resolved.kind, caller),
+                resolved.kind === "aggregate"
+                  ? namesOf(found.upstream.target.slug)
+                  : null,
               );
+              return resolved.kind === "connection" ||
+                isInputRequiredResult(answer) ||
+                isCreatedTask(answer)
+                ? answer
+                : namespacedToolResult(
+                    answer,
+                    namesOf(found.upstream.target.slug),
+                  );
             },
-          );
-        } catch (error) {
-          if (error instanceof UnanswerableError)
-            throw missingElicitation(error);
-          throw error;
-        }
+            toolError,
+          ),
+        );
       });
     }
 
-    if (resolved.kind === "connection") {
-      const { upstream } = resolved;
-      const relayOptions = { timeout: connectTimeoutMs };
-      const guard = async <T>(run: () => Promise<T>): Promise<T> => {
-        try {
-          return await run();
-        } catch (error) {
-          if (error instanceof UnanswerableError)
-            throw missingElicitation(error);
-          throw error;
-        }
-      };
-      if (capabilities.resources !== undefined) {
-        server.setRequestHandler("resources/list", async (request) =>
-          (await upstream.client()).listResources(request.params, relayOptions),
-        );
-        server.setRequestHandler("resources/templates/list", async (request) =>
-          (await upstream.client()).listResourceTemplates(
-            request.params,
-            relayOptions,
-          ),
-        );
-        server.setRequestHandler("resources/read", (request, context) =>
-          guard(async () =>
-            resourceReads.run(
-              await sessionFor(upstream, principal, (serverEra) =>
-                resourceReads.declaresFor(callerOf(context), serverEra),
-              ),
-              {
-                params: { uri: request.params.uri },
-                run: (client, retry, requestOptions) =>
-                  client.readResource(
-                    { uri: request.params.uri, ...retry },
-                    {
-                      ...requestOptions,
-                      allowInputRequired: true,
-                      cacheMode: "bypass",
-                    },
-                  ),
-              },
-              callerOf(context),
-            ),
-          ),
-        );
-      }
-      if (capabilities.prompts !== undefined) {
-        server.setRequestHandler("prompts/list", async (request) =>
-          (await upstream.client()).listPrompts(request.params, relayOptions),
-        );
-        server.setRequestHandler("prompts/get", (request, context) =>
-          guard(async () =>
-            promptGets.run(
-              await sessionFor(upstream, principal, (serverEra) =>
-                promptGets.declaresFor(callerOf(context), serverEra),
-              ),
-              {
-                params: {
-                  name: request.params.name,
-                  arguments: request.params.arguments,
-                },
-                run: (client, retry, requestOptions) =>
-                  client.getPrompt(
-                    {
-                      name: request.params.name,
-                      ...(request.params.arguments === undefined
-                        ? {}
-                        : { arguments: request.params.arguments }),
-                      ...retry,
-                    },
-                    { ...requestOptions, allowInputRequired: true },
-                  ),
-              },
-              callerOf(context),
-            ),
-          ),
-        );
-      }
-      {
+    if (capabilities.resources !== undefined) {
+      if (resolved.kind === "aggregate") {
+        server.setRequestHandler("resources/list", async (request) => {
+          rejectCursor(request.params?.cursor);
+          const { resources } = await listResources(scope);
+          return { resources: resources.map((entry) => entry.item) };
+        });
         server.setRequestHandler(
-          "completion/complete",
+          "resources/templates/list",
+          async (request) => {
+            rejectCursor(request.params?.cursor);
+            const { templates } = await listResources(scope);
+            return { resourceTemplates: templates.map((entry) => entry.item) };
+          },
+        );
+        server.setRequestHandler("resources/read", (request, context) => {
+          const caller = callerOf(context);
+          const { uri } = request.params;
+          return guard(() =>
+            withSignIn(
+              principal,
+              caller.signal,
+              uri,
+              async () => {
+                const found = await resolveUri(uri, scope);
+                if (found === null) {
+                  throw new ProtocolError(
+                    ProtocolErrorCode.InvalidParams,
+                    `Resource not found: ${uri}`,
+                    { uri },
+                  );
+                }
+                const answer = await readThrough(
+                  found.upstream,
+                  found.uri,
+                  caller,
+                  forwardOf("aggregate", caller),
+                );
+                return isInputRequiredResult(answer)
+                  ? answer
+                  : namespacedRead(answer, found.names);
+              },
+              protocolFailure,
+            ),
+          );
+        });
+      } else {
+        const { upstream } = resolved;
+        server.setRequestHandler("resources/list", async (request, context) =>
+          (
+            await relayClient(upstream, principal, callerOf(context).extensions)
+          ).listResources(request.params, relayOptions),
+        );
+        server.setRequestHandler(
+          "resources/templates/list",
           async (request, context) =>
-            (await upstream.client()).complete(request.params, {
-              ...relayOptions,
-              signal: context.mcpReq.signal,
-            }),
+            (
+              await relayClient(
+                upstream,
+                principal,
+                callerOf(context).extensions,
+              )
+            ).listResourceTemplates(request.params, relayOptions),
+        );
+        server.setRequestHandler("resources/read", (request, context) => {
+          const caller = callerOf(context);
+          return guard(() =>
+            readThrough(
+              upstream,
+              request.params.uri,
+              caller,
+              forwardOf("connection", caller),
+            ),
+          );
+        });
+      }
+    }
+
+    if (capabilities.prompts !== undefined) {
+      if (resolved.kind === "aggregate") {
+        server.setRequestHandler("prompts/list", async (request) => {
+          rejectCursor(request.params?.cursor);
+          const { prompts } = await listPrompts(scope);
+          return { prompts: prompts.map((entry) => entry.item) };
+        });
+        server.setRequestHandler("prompts/get", (request, context) => {
+          const caller = callerOf(context);
+          const { name } = request.params;
+          return guard(() =>
+            withSignIn(
+              principal,
+              caller.signal,
+              name,
+              async () => {
+                const found = await resolvePrompt(name, scope);
+                if (found === null) {
+                  throw new ProtocolError(
+                    ProtocolErrorCode.InvalidParams,
+                    `Unknown prompt: ${name}`,
+                  );
+                }
+                const answer = await promptThrough(
+                  found.upstream,
+                  found.prompt.name,
+                  request.params.arguments,
+                  caller,
+                  forwardOf("aggregate", caller),
+                );
+                return isInputRequiredResult(answer)
+                  ? answer
+                  : namespacedPrompt(answer, found.names);
+              },
+              protocolFailure,
+            ),
+          );
+        });
+      } else {
+        const { upstream } = resolved;
+        server.setRequestHandler("prompts/list", async (request, context) =>
+          (
+            await relayClient(upstream, principal, callerOf(context).extensions)
+          ).listPrompts(request.params, relayOptions),
+        );
+        server.setRequestHandler("prompts/get", (request, context) => {
+          const caller = callerOf(context);
+          return guard(() =>
+            promptThrough(
+              upstream,
+              request.params.name,
+              request.params.arguments,
+              caller,
+              forwardOf("connection", caller),
+            ),
+          );
+        });
+      }
+    }
+
+    if (capabilities.completions !== undefined) {
+      server.setRequestHandler(
+        "completion/complete",
+        async (request, context) => {
+          const caller = callerOf(context);
+          const { ref } = request.params;
+          let upstream: Upstream;
+          let upstreamRef = ref;
+          if (resolved.kind === "connection") {
+            upstream = resolved.upstream;
+          } else if (ref.type === "ref/prompt") {
+            const found = await resolvePrompt(ref.name, scope);
+            if (found === null) {
+              throw new ProtocolError(
+                ProtocolErrorCode.InvalidParams,
+                `Unknown prompt: ${ref.name}`,
+              );
+            }
+            upstream = found.upstream;
+            upstreamRef = { ...ref, name: found.prompt.name };
+          } else {
+            const found = await resolveUri(ref.uri, scope);
+            if (found === null) {
+              throw new ProtocolError(
+                ProtocolErrorCode.InvalidParams,
+                `Resource not found: ${ref.uri}`,
+                { uri: ref.uri },
+              );
+            }
+            upstream = found.upstream;
+            upstreamRef = { ...ref, uri: found.uri };
+          }
+          const client = await relayClient(
+            upstream,
+            principal,
+            resolved.kind === "connection" || upstream.info === null
+              ? caller.extensions
+              : forwardOf("aggregate", caller)(upstream.info),
+          );
+          try {
+            return await client.complete(
+              {
+                ref: upstreamRef,
+                argument: request.params.argument,
+                ...(request.params.context === undefined
+                  ? {}
+                  : { context: request.params.context }),
+              },
+              { ...relayOptions, signal: caller.signal },
+            );
+          } catch (error) {
+            if (isNotImplemented(error)) {
+              throw new ProtocolError(
+                ProtocolErrorCode.MethodNotFound,
+                `${upstream.target.name} does not offer completion`,
+              );
+            }
+            throw error;
+          }
+        },
+      );
+    }
+
+    if (era === "modern" && capabilities.tools !== undefined) {
+      for (const method of TASK_METHODS) {
+        server.setRequestHandler(
+          method,
+          { params: jsonObjectSchema },
+          (params, context) =>
+            taskRequest(
+              resolved,
+              method,
+              params,
+              callerOf(context),
+              context.mcpReq.inputResponses,
+            ),
         );
       }
+    }
+
+    if (resolved.kind === "aggregate") {
+      for (const handler of handlers) {
+        for (const [method, spec] of Object.entries(handler.methods)) {
+          server.setRequestHandler(
+            method,
+            { params: jsonObjectSchema },
+            (params, context) =>
+              routeExtension(handler, method, spec, params, callerOf(context)),
+          );
+        }
+      }
+    } else {
+      const { upstream } = resolved;
+      server.fallbackRequestHandler = async (request, context) => {
+        if (CORE_METHODS.has(request.method)) {
+          throw new ProtocolError(
+            ProtocolErrorCode.MethodNotFound,
+            `Method not found: ${request.method}`,
+          );
+        }
+        const params = jsonObjectSchema.safeParse(request.params ?? {});
+        if (!params.success) {
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidParams,
+            "params must be a JSON object",
+          );
+        }
+        const caller = callerOf(context);
+        const client = await relayClient(
+          upstream,
+          principal,
+          caller.extensions,
+        );
+        const relayed = await relayRequest(
+          client,
+          upstream.target.name,
+          {
+            method: request.method,
+            params: withoutReservedMeta(params.data),
+          },
+          { timeout: callTimeoutMs, signal: caller.signal },
+        );
+        return extensionMethod(handlers, request.method)?.cacheable === true
+          ? cacheableResult(relayed, "upstream")
+          : relayed;
+      };
     }
     return server;
   }
@@ -838,15 +2071,9 @@ export function createGateway(options: GatewayOptions): Gateway {
   async function resolveView(
     view: View,
     principal: Principal,
-  ): Promise<
-    | { kind: "aggregate" }
-    | { kind: "connection"; upstream: Upstream; info: UpstreamInfo }
-    | null
-  > {
+  ): Promise<Resolved | null> {
     if (view.kind === "aggregate") return view;
-    const target = options
-      .connections(scopeOf(principal))
-      .find((candidate) => candidate.slug === view.slug);
+    const target = visibleTarget(scopeOf(principal), view.slug);
     if (target === undefined) return null;
     const upstream = upstreamFor(target);
     await upstream.client();
@@ -861,7 +2088,14 @@ export function createGateway(options: GatewayOptions): Gateway {
       );
       const resolved = await resolveView(view, principal);
       if (resolved === null) throw new Error("the connection is not available");
-      return buildServer(resolved, "modern", principal);
+      const exact =
+        context.requestInfo?.headers.get("mcp-method") === "server/discover";
+      return buildServer(
+        resolved,
+        "modern",
+        principal,
+        await capabilitiesFor(resolved, principal, exact),
+      );
     },
     {
       legacy: "reject",
@@ -870,18 +2104,19 @@ export function createGateway(options: GatewayOptions): Gateway {
     },
   );
 
-  function announce(kind: "tools" | "resources" | "prompts"): void {
+  function announce(kind: CatalogKind): void {
+    options.onCatalogChanged?.(kind);
     if (kind === "tools") modern.notify.toolsChanged();
     else if (kind === "resources") modern.notify.resourcesChanged();
     else modern.notify.promptsChanged();
     for (const session of sessions.values()) {
-      const sending =
-        kind === "tools"
-          ? session.server.sendToolListChanged()
-          : kind === "resources"
-            ? session.server.sendResourceListChanged()
-            : session.server.sendPromptListChanged();
-      void sending.catch(() => undefined);
+      const send = async (): Promise<void> => {
+        if (kind === "tools") await session.server.sendToolListChanged();
+        else if (kind === "resources")
+          await session.server.sendResourceListChanged();
+        else await session.server.sendPromptListChanged();
+      };
+      void send().catch(() => undefined);
     }
   }
 
@@ -933,7 +2168,12 @@ export function createGateway(options: GatewayOptions): Gateway {
     const resolved = await resolveView(view, principal);
     if (resolved === null)
       return jsonRpcError(404, -32001, "Connection not found");
-    const server = buildServer(resolved, "legacy", principal);
+    const server = buildServer(
+      resolved,
+      "legacy",
+      principal,
+      await capabilitiesFor(resolved, principal, true),
+    );
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
@@ -965,7 +2205,8 @@ export function createGateway(options: GatewayOptions): Gateway {
         ) {
           return jsonRpcError(404, -32001, "Connection not found");
         }
-        const answer = modern.fetch(request, {
+        const method = request.headers.get("mcp-method");
+        const fetched = modern.fetch(request, {
           authInfo: {
             token: principal.tokenId,
             clientId: "bb",
@@ -975,6 +2216,10 @@ export function createGateway(options: GatewayOptions): Gateway {
             >,
           },
         });
+        const answer =
+          method === null || CORE_METHODS.has(method)
+            ? fetched
+            : fetched.then(withMethodNotFoundStatus);
         return acceptsEventStream(request)
           ? await withEarlyHead(answer, earlyHeadAfterMs)
           : await answer;
@@ -988,10 +2233,22 @@ export function createGateway(options: GatewayOptions): Gateway {
       }
     },
     listTools,
-    toolsChanged: () => announce("tools"),
+    listResources,
+    listPrompts,
+    catalogChanged: () => {
+      for (const kind of CATALOG_KINDS) announce(kind);
+    },
+    stopThread: (threadId) => {
+      const stopped =
+        toolCalls.stopThread(threadId) +
+        resourceReads.stopThread(threadId) +
+        promptGets.stopThread(threadId);
+      if (stopped > 0) log("thread-calls-stopped", { threadId, stopped });
+      return stopped;
+    },
     async callTool({ name, arguments: args, principal, signal }) {
       try {
-        const result = await withSignIn(
+        return await withSignIn(
           principal,
           signal,
           name,
@@ -1002,37 +2259,86 @@ export function createGateway(options: GatewayOptions): Gateway {
               found.upstream,
               { name: found.tool.name, definition: found.tool },
               args,
-              {
-                principal,
-                era: "direct",
-                elicitation: false,
-                sampling: false,
-                roots: false,
-                signal,
-              },
+              directCaller(principal, signal),
+              () => NO_EXTENSIONS,
+              null,
             );
+            if (isCreatedTask(answer)) {
+              return toolError(
+                `${found.upstream.target.name} answered with a task bb did not wait for`,
+              );
+            }
             return isInputRequiredResult(answer)
               ? toolError(
                   new UnanswerableError(found.upstream.target.name).message,
                 )
-              : answer;
+              : namespacedToolResult(
+                  answer,
+                  namesOf(found.upstream.target.slug),
+                );
           },
+          toolError,
         );
-        return result;
       } catch (error) {
         return toolError(errorText(error));
       }
+    },
+    readResource({ uri, principal, signal }) {
+      return withSignIn(
+        principal,
+        signal,
+        uri,
+        async () => {
+          const found = await resolveUri(uri, scopeOf(principal));
+          if (found === null) throw new Error(`Resource not found: ${uri}`);
+          const answer = await readThrough(
+            found.upstream,
+            found.uri,
+            directCaller(principal, signal),
+            () => NO_EXTENSIONS,
+          );
+          if (isInputRequiredResult(answer)) {
+            throw new UnanswerableError(found.upstream.target.name);
+          }
+          return namespacedRead(answer, found.names);
+        },
+        directFailure,
+      );
+    },
+    getPrompt({ name, arguments: args, principal, signal }) {
+      return withSignIn(
+        principal,
+        signal,
+        name,
+        async () => {
+          const found = await resolvePrompt(name, scopeOf(principal));
+          if (found === null) throw new Error(`Unknown prompt: ${name}`);
+          const answer = await promptThrough(
+            found.upstream,
+            found.prompt.name,
+            args,
+            directCaller(principal, signal),
+            () => NO_EXTENSIONS,
+          );
+          if (isInputRequiredResult(answer)) {
+            throw new UnanswerableError(found.upstream.target.name);
+          }
+          return namespacedPrompt(answer, found.names);
+        },
+        directFailure,
+      );
     },
     async probe(target) {
       const upstream = new Upstream(target, {
         clientInfo,
         declares: NO_INPUT,
+        extensions: NO_EXTENSIONS,
         watchCatalog: false,
         requestTimeoutMs: connectTimeoutMs,
         onCatalogChanged: () => undefined,
         onClosed: () => undefined,
         log,
-        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+        ...transportOptions,
       });
       try {
         const client = await upstream.client();
@@ -1068,12 +2374,19 @@ export function createGateway(options: GatewayOptions): Gateway {
     async forget(connectionId) {
       const held = upstreams.get(connectionId);
       upstreams.delete(connectionId);
-      staleTools.delete(connectionId);
+      for (const kind of CATALOG_KINDS) stale[kind].delete(connectionId);
       closeCallerSessions(connectionId);
       if (held !== undefined) await held.upstream.close();
-      announce("tools");
+      for (const kind of CATALOG_KINDS) announce(kind);
+    },
+    async threadEnded(threadId) {
+      const cancels = threadTasks.end(threadId);
+      if (cancels.length > 0)
+        log("thread-tasks-cancelled", { count: cancels.length });
+      await Promise.allSettled(cancels);
     },
     async close() {
+      taskQuestions.close();
       toolCalls.close();
       resourceReads.close();
       promptGets.close();

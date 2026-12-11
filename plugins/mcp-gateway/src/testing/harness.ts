@@ -12,6 +12,8 @@ import { createSecretBox } from "../secrets.js";
 import type { Principal } from "../tokens.js";
 import { createFakeServer } from "./fake-server.js";
 import type { FakeServer, FakeServerMode } from "./fake-server.js";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 
 export interface TestRig {
   gateway: Gateway;
@@ -27,7 +29,13 @@ export interface TestRig {
       params: ElicitRequest["params"],
     ) => ElicitResult | Promise<ElicitResult>;
     onToolsChanged?: () => void;
+    onPromptsChanged?: () => void;
+    onResourcesChanged?: () => void;
+    extensions?: Record<string, Record<string, string>>;
+    urlElicitation?: boolean;
   }): Promise<Client>;
+  restart(): void;
+  add(slug: string, mode: FakeServerMode): void;
   close(): Promise<void>;
 }
 
@@ -43,9 +51,23 @@ export function createTestRig(input: {
   gateway?: Partial<
     Pick<
       GatewayOptions,
-      "askUser" | "callTimeoutMs" | "earlyHeadAfterMs" | "now" | "parkTtlMs"
+      | "askUser"
+      | "callTimeoutMs"
+      | "earlyHeadAfterMs"
+      | "extensions"
+      | "now"
+      | "parkTtlMs"
+      | "taskHoldMs"
     >
   >;
+
+  notes?: string[];
+
+  skills?: string[];
+  toolsOnly?: string[];
+  tasks?: string[];
+
+  bridgeTools?: boolean;
 
   headers?: Record<string, Record<string, string>>;
   requireHeader?: Record<string, { name: string; value: string }>;
@@ -54,11 +76,16 @@ export function createTestRig(input: {
 }): TestRig {
   const servers: Record<string, FakeServer> = {};
   const targets: UpstreamTarget[] = [];
-  for (const [slug, mode] of Object.entries(input.servers)) {
+  const add = (slug: string, mode: FakeServerMode): void => {
     const required = input.requireHeader?.[slug];
     const server = createFakeServer({
       mode,
       name: slug,
+      notes: input.notes?.includes(slug) === true,
+      skills: input.skills?.includes(slug) === true,
+      toolsOnly: input.toolsOnly?.includes(slug) === true,
+      tasks: input.tasks?.includes(slug) === true,
+      bridgeTools: input.bridgeTools === true,
       ...(required === undefined ? {} : { requireHeader: required }),
     });
     servers[slug] = server;
@@ -70,7 +97,8 @@ export function createTestRig(input: {
       headers: input.headers?.[slug] ?? {},
       era: "auto",
     });
-  }
+  };
+  for (const [slug, mode] of Object.entries(input.servers)) add(slug, mode);
   const route: typeof fetch = (resource, init) => {
     const request = new Request(resource, init);
     const server = Object.values(servers).find(
@@ -80,25 +108,31 @@ export function createTestRig(input: {
       return Promise.reject(new Error(`no fake server at ${request.url}`));
     const delayMs =
       request.method === "GET" ? (input.standaloneStreamDelayMs ?? 0) : 0;
-    if (delayMs === 0) return server.fetch(request);
+    if (delayMs === 0) return server.fetch(resource, init);
     return new Promise((resolve) => {
-      setTimeout(() => resolve(server.fetch(request)), delayMs);
+      setTimeout(() => resolve(server.fetch(resource, init)), delayMs);
     });
   };
   const events: TestRig["events"] = [];
-  const gateway = createGateway({
-    connections: () => targets,
-    box: createSecretBox(randomBytes(32)),
-    version: "0.0.0-test",
-    log: (event, detail) => {
-      events.push(detail === undefined ? { event } : { event, detail });
-    },
-    fetch: route,
-    ...input.gateway,
-  });
+  const box = createSecretBox(randomBytes(32));
+  const start = (): Gateway =>
+    createGateway({
+      connections: () => targets,
+      box,
+      version: "0.0.0-test",
+      log: (event, detail) => {
+        events.push(detail === undefined ? { event } : { event, detail });
+      },
+      fetch: route,
+      resolve: async () => ["127.0.0.1"],
+      ...input.gateway,
+    });
+  let gateway = start();
   const clients: Client[] = [];
   return {
-    gateway,
+    get gateway() {
+      return gateway;
+    },
     servers,
     events,
     async connect({
@@ -107,18 +141,39 @@ export function createTestRig(input: {
       principal = ANONYMOUS,
       answer,
       onToolsChanged,
+      onPromptsChanged,
+      onResourcesChanged,
+      extensions,
+      urlElicitation,
     }) {
       const client = new Client(
         { name: `test-${era}-client`, version: "1.0.0" },
         {
-          capabilities:
-            answer === undefined ? {} : { elicitation: { form: {} } },
+          capabilities: {
+            ...(answer === undefined
+              ? {}
+              : {
+                  elicitation: {
+                    form: {},
+                    ...(urlElicitation === true ? { url: {} } : {}),
+                  },
+                }),
+            ...(extensions === undefined ? {} : { extensions }),
+          },
           versionNegotiation: {
             mode: era === "modern" ? { pin: "2026-07-28" } : "legacy",
           },
-          ...(onToolsChanged === undefined
-            ? {}
-            : { listChanged: { tools: { onChanged: onToolsChanged } } }),
+          listChanged: {
+            ...(onToolsChanged === undefined
+              ? {}
+              : { tools: { onChanged: onToolsChanged } }),
+            ...(onPromptsChanged === undefined
+              ? {}
+              : { prompts: { onChanged: onPromptsChanged } }),
+            ...(onResourcesChanged === undefined
+              ? {}
+              : { resources: { onChanged: onResourcesChanged } }),
+          },
         },
       );
       if (answer !== undefined) {
@@ -134,6 +189,14 @@ export function createTestRig(input: {
       );
       clients.push(client);
       return client;
+    },
+    add(slug, mode) {
+      add(slug, mode);
+      gateway.catalogChanged();
+    },
+    restart() {
+      void gateway.close();
+      gateway = start();
     },
     async close() {
       for (const client of clients) await client.close().catch(() => undefined);
@@ -166,13 +229,21 @@ export async function modernRequest(
     principal: Principal;
     method: string;
     params: Record<string, unknown>;
-    elicitation?: boolean;
+    elicitation?: boolean | "url";
+    extensions?: Record<string, Record<string, unknown>>;
   },
-): Promise<z.infer<typeof rpcReplySchema>> {
+): Promise<z.infer<typeof rpcReplySchema> & { status: number }> {
+  const named = input.params.name ?? input.params.taskId ?? input.params.uri;
   const name: Record<string, string> =
-    typeof input.params.name === "string"
-      ? { "mcp-name": input.params.name }
-      : {};
+    typeof named === "string" ? { "mcp-name": named } : {};
+  const capabilities = {
+    ...(input.elicitation === false
+      ? {}
+      : input.elicitation === "url"
+        ? { elicitation: { form: {}, url: {} } }
+        : { elicitation: { form: {} } }),
+    ...(input.extensions === undefined ? {} : { extensions: input.extensions }),
+  };
   const response = await gateway.handle(
     new Request("http://gateway.test/mcp", {
       method: "POST",
@@ -195,8 +266,7 @@ export async function modernRequest(
               name: "raw",
               version: "1.0.0",
             },
-            "io.modelcontextprotocol/clientCapabilities":
-              input.elicitation === false ? {} : { elicitation: { form: {} } },
+            "io.modelcontextprotocol/clientCapabilities": capabilities,
           },
         },
       }),
@@ -211,5 +281,17 @@ export async function modernRequest(
     .map((line) => line.slice(5).trim())
     .filter((line) => line !== "")
     .at(-1);
-  return rpcReplySchema.parse(JSON.parse(data ?? body));
+  return {
+    ...rpcReplySchema.parse(JSON.parse(data ?? body)),
+    status: response.status,
+  };
+}
+
+export async function collectGarbage(): Promise<void> {
+  setFlagsFromString("--expose-gc");
+  const gc = z.function().parse(runInNewContext("gc"));
+  for (let round = 0; round < 3; round += 1) {
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
 }

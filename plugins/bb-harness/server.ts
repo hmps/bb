@@ -45,6 +45,7 @@ import {
 import { createNestedCalls, parentCallIdOf } from "./src/nested-calls.js";
 import { createJobTools } from "./src/job-tools.js";
 import { createScriptJobs } from "./src/script-jobs.js";
+import { createScriptOutputs } from "./src/script-outputs.js";
 import { createScriptSpool } from "./src/script-spool.js";
 import { createPluginTools } from "./src/plugin-tools.js";
 import { createSkillTool } from "./src/skill-tool.js";
@@ -52,6 +53,7 @@ import { waitTool, type AgentTool } from "./src/tools.js";
 import { createWebSearchTool } from "./src/web-search.js";
 
 const SCRIPT_JOBS_DIRECTORY = "script-jobs";
+const SCRIPT_OUTPUTS_DIRECTORY = "script-outputs";
 
 export default function plugin(bb: BbPluginApi): void {
   const on = bb.experimental_experiment(EXPERIMENT_KEY);
@@ -127,6 +129,7 @@ export default function plugin(bb: BbPluginApi): void {
       );
     },
     stopRequested: (conversationId) => stops.requested(conversationId),
+    stopLeftover: (memos) => machineTools.stopLeftover(memos),
     log,
     notices: {
       deliver: async (conversationId, key, text) => {
@@ -172,11 +175,18 @@ export default function plugin(bb: BbPluginApi): void {
       },
     },
   });
+  const outputs = createScriptOutputs({
+    directory: join(
+      bb.storage.experimental_directory(),
+      SCRIPT_OUTPUTS_DIRECTORY,
+    ),
+  });
   let scriptWorkers = SCRIPT_WORKERS;
   const codeMode = createCodeMode({
     hooks: nested.hooks,
     scripts,
     jobs,
+    outputs,
     maxWorkers: () => scriptWorkers,
   });
   const hostClient = bb.hosts.experimental_client({
@@ -261,6 +271,7 @@ export default function plugin(bb: BbPluginApi): void {
     webSearch,
     ...machineTools.tools,
     ...createJobTools(jobs),
+    outputs.tool,
     bbTool,
     skillTool,
   ];
@@ -352,6 +363,7 @@ export default function plugin(bb: BbPluginApi): void {
         nested,
         idle,
         jobs,
+        outputs,
         messageFor: attachments.messageFor,
         pluginTools: createPluginTools({
           callTool: (request) => host.callTool(request),
@@ -384,7 +396,7 @@ export default function plugin(bb: BbPluginApi): void {
       pickers.add(refreshPickers);
       return {
         ...bridge,
-        listModels: async () => ({ models: agentModels.list() }),
+        listModels: async () => agentModels.listCatalog(),
         dispose: async () => {
           pickers.delete(refreshPickers);
           bridges.delete(bridge);

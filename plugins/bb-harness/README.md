@@ -120,9 +120,8 @@ mode, as the plugins' `bb.agents.configure` selects them.
 
 While a turn runs, the timeline shows its work as one line that names what the
 agent is doing now (the provider declares `experimental_activeTurnDisplay:
-"rollup"`); opening the line shows every row. Between calls the line reads
-"Thinking…" or "Working...", and the timeline shows no second working line
-under it. A message sent while the turn runs waits below the line until the
+"rollup"`); opening the line shows every row. Between calls the line shows the current thinking heading (or "Thinking…" /
+"Working..."), and the timeline shows no second working line under it. A message sent while the turn runs waits below the line until the
 agent takes it, without opening the line into its rows.
 
 A script's row is titled with the `description` the model gives the
@@ -133,7 +132,10 @@ comment, else "Running script".
 What a script prints is kept up to 16,000 tokens (pi-durable's own default is
 10,000) unless its first line asks for another limit:
 `// @options: {"max_output_tokens": 30000}`. Past the limit the result keeps
-the start and the end and says the rest is not kept; nothing saves it.
+the start and the end, saves the full text under the plugin's storage (up to
+16 MiB per output, keeping the 20 most recent per thread), and names its id
+(`o_42`) so `script_output` can read it by byte offset or search it with
+`grep` without running the script again (`src/script-outputs.ts`).
 pi-durable has no setting for its default, so the plugin writes the limit into
 the script's options line before pi-durable reads it, and when it had to add
 that line it leaves it out again in the sandbox, so the line numbers of an
@@ -181,7 +183,8 @@ a minute.
   that started it. After a restart of the server it is run again from its
   start with the results it already had: finished calls are not made again, a
   command still running on a machine is collected, and the thread is told
-  once.
+  once. A stop that comes before the script runs again also stops that
+  command.
 - **What the person sees.** A background script is a background task of its
   thread (`local_script`, `src/job-view.ts`): it is listed above the
   composer with its description, how long it has run and Stop, and by

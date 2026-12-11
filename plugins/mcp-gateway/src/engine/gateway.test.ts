@@ -8,6 +8,7 @@ import { createGateway } from "./gateway.js";
 import type { View } from "./gateway.js";
 import {
   ANONYMOUS,
+  collectGarbage,
   createTestRig,
   firstText,
   modernRequest,
@@ -105,7 +106,11 @@ describe.each(
         { name: tool("slow_count"), arguments: { steps: 50, delayMs: 20 } },
         { signal: abort.signal },
       );
-      setTimeout(() => abort.abort(), 50);
+      await expect
+        .poll(() => rig?.servers.fake?.started ?? [])
+        .toContain("slow_count");
+      await collectGarbage();
+      abort.abort();
       await expect(cancelled).rejects.toThrow();
       await expect
         .poll(() => rig?.servers.fake?.cancelled)
@@ -223,7 +228,7 @@ describe("one connection as it is", () => {
     expect(read.contents[0]).toMatchObject({ text: "hello from fake" });
     expect(
       (await client.listPrompts()).prompts.map((entry) => entry.name),
-    ).toEqual(["greet"]);
+    ).toEqual(["greet", "quote"]);
     const prompt = await client.getPrompt({
       name: "greet",
       arguments: { who: "Ada" },
@@ -276,6 +281,7 @@ describe("one connection as it is", () => {
       log: () => undefined,
       fetch: () =>
         Promise.reject(new Error("connect ECONNREFUSED 127.0.0.1:9")),
+      resolve: async () => ["127.0.0.1"],
     });
 
     const postModern = (slug: string): Promise<Response> =>
@@ -552,7 +558,7 @@ describe("calls from inside bb", () => {
     const legacy = await rig.gateway.probe(
       target("fake", rig.servers.fake?.url ?? ""),
     );
-    expect(legacy).toMatchObject({ ok: true, era: "legacy", toolCount: 5 });
+    expect(legacy).toMatchObject({ ok: true, era: "legacy", toolCount: 6 });
     const modern = await rig.gateway.probe(
       target("other", rig.servers.other?.url ?? ""),
     );
@@ -600,7 +606,7 @@ describe("calls from inside bb", () => {
       ok: true,
       era: "modern",
       server: { name: "fake.test", version: "unknown" },
-      toolCount: 5,
+      toolCount: 6,
     });
   });
 });

@@ -15,6 +15,7 @@ import {
   createConnectionStore,
 } from "./connections.js";
 import { createGateway } from "./engine/gateway.js";
+import { createToolSnapshots } from "./projected.js";
 import type { ImportService } from "./import/contract.js";
 import { createManage } from "./manage.js";
 import type { Gateway, View } from "./engine/gateway.js";
@@ -187,7 +188,10 @@ export function setUpGateway(
   const switches = createAccessStore(db);
   const tokens = createSessionTokens(box, { db });
   for (const event of ["thread.archived", "thread.deleted"] as const) {
-    bb.events.on(event, ({ thread }) => tokens.revokeThread(thread.id));
+    bb.events.on(event, ({ thread }) => {
+      tokens.revokeThread(thread.id);
+      void gateway.threadEnded(thread.id);
+    });
   }
   const log = (event: string, detail?: Record<string, unknown>): void =>
     bb.log.info(
@@ -210,6 +214,10 @@ export function setUpGateway(
     },
     timeoutMs: SIGN_IN_TIMEOUT_MS,
   });
+  const snapshots = createToolSnapshots({
+    list: async (scope) => (await gateway.listTools(scope)).tools,
+    log,
+  });
   const gateway = createGateway({
     connections: (scope) =>
       (scope === null
@@ -231,10 +239,16 @@ export function setUpGateway(
         reason: `An agent in this thread wants to use ${tool}.`,
       })) === "signed_in",
     log,
+    onCatalogChanged: () => snapshots.invalidate(),
   });
   bb.onDispose(() => gateway.close());
+  for (const event of ["thread.archived", "thread.deleted"] as const) {
+    bb.events.on(event, ({ thread }) => {
+      gateway.stopThread(thread.id);
+    });
+  }
   const changed = (): void => {
-    gateway.toolsChanged();
+    gateway.catalogChanged();
     bb.realtime.publish(ACCESS_CHANNEL, { at: Date.now() });
   };
   const service = createConnectionService(store, gateway, {
@@ -391,7 +405,7 @@ export function setUpGateway(
     signInPrompt: options.signInPrompt?.({ service }) ?? signInPrompt,
   });
 
-  registerAgentTools(bb, { service, gateway, manage });
+  registerAgentTools(bb, { service, gateway, manage, snapshots });
 
   bb.cli.register(
     createCli({

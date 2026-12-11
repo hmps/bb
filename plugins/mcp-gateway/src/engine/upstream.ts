@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import {
   Client,
   ProtocolError,
@@ -11,6 +12,10 @@ import type {
   Implementation,
   ServerCapabilities,
 } from "@modelcontextprotocol/client";
+import { createAddressGuard, systemResolve } from "../oauth/guard.js";
+import type { Resolve } from "../oauth/guard.js";
+import type { Extensions, JsonObject } from "./extensions.js";
+import { captureTasks, placeholderNonce } from "./tasks.js";
 
 export type ProtocolEra = "modern" | "legacy";
 
@@ -25,17 +30,22 @@ export interface UpstreamTarget {
 }
 
 export interface CallScope {
-  elicit(params: ElicitRequest["params"]): Promise<ElicitResult>;
+  elicit(
+    params: ElicitRequest["params"],
+    withdrawn?: AbortSignal,
+  ): Promise<ElicitResult>;
 }
 
 export interface InputCapabilities {
   elicitation: boolean;
+  urlElicitation: boolean;
   sampling: boolean;
   roots: boolean;
 }
 
 export const NO_INPUT: InputCapabilities = {
   elicitation: false,
+  urlElicitation: false,
   sampling: false,
   roots: false,
 };
@@ -45,6 +55,7 @@ export type CatalogKind = "tools" | "resources" | "prompts";
 export interface UpstreamOptions {
   clientInfo: Implementation;
   declares: InputCapabilities;
+  extensions: Extensions;
   watchCatalog: boolean;
 
   requestTimeoutMs: number;
@@ -52,6 +63,7 @@ export interface UpstreamOptions {
   onClosed(): void;
   log(event: string, detail?: Record<string, unknown>): void;
   fetch?: typeof fetch;
+  resolve?: Resolve;
 }
 
 export interface UpstreamInfo {
@@ -64,6 +76,22 @@ export interface UpstreamInfo {
 
 const MODERN_VERSION = "2026-07-28";
 const STANDALONE_STREAM_WAIT_MS = 2_000;
+const CAPTURED_TASK_TTL_MS = 10 * 60_000;
+
+function rpcMethodOf(body: unknown): string | null {
+  if (typeof body !== "string") return null;
+  try {
+    const message: unknown = JSON.parse(body);
+    return typeof message === "object" &&
+      message !== null &&
+      "method" in message &&
+      typeof message.method === "string"
+      ? message.method
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export class Upstream {
   readonly #options: UpstreamOptions;
@@ -72,6 +100,8 @@ export class Upstream {
   readonly #requestScopes = new Map<string, CallScope>();
 
   readonly #running = new Set<CallScope>();
+
+  readonly #tasks = new Map<string, JsonObject>();
   #lastUsed = Date.now();
   #connecting: Promise<Client> | null = null;
   #info: UpstreamInfo | null = null;
@@ -118,6 +148,14 @@ export class Upstream {
     }
   }
 
+  takeTask(result: unknown): JsonObject | null {
+    const nonce = placeholderNonce(result);
+    if (nonce === null) return null;
+    const task = this.#tasks.get(nonce);
+    this.#tasks.delete(nonce);
+    return task ?? null;
+  }
+
   get idleSince(): number {
     return this.#running.size > 0 ? Date.now() : this.#lastUsed;
   }
@@ -134,12 +172,20 @@ export class Upstream {
 
   async #connect(): Promise<Client> {
     const { target } = this;
-    const { declares } = this.#options;
+    const { declares, extensions } = this.#options;
     const client = new Client(this.#options.clientInfo, {
       capabilities: {
-        ...(declares.elicitation ? { elicitation: { form: {}, url: {} } } : {}),
+        ...(declares.elicitation
+          ? {
+              elicitation: {
+                form: {},
+                ...(declares.urlElicitation ? { url: {} } : {}),
+              },
+            }
+          : {}),
         ...(declares.sampling ? { sampling: {} } : {}),
         ...(declares.roots ? { roots: {} } : {}),
+        ...(Object.keys(extensions).length === 0 ? {} : { extensions }),
       },
       versionNegotiation: {
         mode:
@@ -177,7 +223,7 @@ export class Upstream {
               "bb answers a server's request only while one of its calls is running",
             );
           }
-          return scope.elicit(request.params);
+          return scope.elicit(request.params, context.mcpReq.signal);
         },
       );
     }
@@ -257,17 +303,27 @@ export class Upstream {
   }
 
   #taggingFetch(): typeof fetch {
-    const inner = this.#options.fetch ?? fetch;
+    const { send } = createAddressGuard({
+      serverUrl: this.target.url,
+      resolve: this.#options.resolve ?? systemResolve,
+      ...(this.#options.fetch === undefined
+        ? {}
+        : { fetch: this.#options.fetch }),
+    });
     return async (input, init) => {
       const scope = this.#scopes.getStore();
       if ((init?.method ?? "GET").toUpperCase() === "GET") {
         try {
-          return await inner(input, init);
+          return await send(input, init);
         } finally {
           this.#standaloneStreamOpened();
         }
       }
-      const response = await inner(input, init);
+      const sent = await send(input, init);
+      const response =
+        rpcMethodOf(init?.body) === "tools/call"
+          ? await captureTasks(sent, (task) => this.#stashTask(task))
+          : sent;
       const type = response.headers.get("content-type") ?? "";
       if (
         scope === undefined ||
@@ -282,6 +338,13 @@ export class Upstream {
         headers: response.headers,
       });
     };
+  }
+
+  #stashTask(task: JsonObject): string {
+    const nonce = randomUUID();
+    this.#tasks.set(nonce, task);
+    setTimeout(() => this.#tasks.delete(nonce), CAPTURED_TASK_TTL_MS).unref();
+    return nonce;
   }
 
   #tagStream(scope: CallScope): TransformStream<Uint8Array, Uint8Array> {
