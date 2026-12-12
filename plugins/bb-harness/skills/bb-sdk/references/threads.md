@@ -1,6 +1,6 @@
 # bb SDK: threads
 
-53 methods of `threads`: threads: read, start, send to, stop, organise.
+55 methods of `threads`: threads: read, start, send to, stop, organise.
 Call one from a script with `await tools.bb({ method, args })`. Never pass `signal`.
 Generated from the SDK's types by `scripts/generate-sdk-catalog.mjs`; do not edit.
 
@@ -39,6 +39,23 @@ Returns: `{ ok: true; archivedThreadIds: string[]; }`
 ```
 
 Returns: `{ ok: true; progress: "complete" | "in-progress"; }`
+
+## threads.checkProviderSwitch
+
+Checks a switch of the thread to another provider and model: returns the conversation snapshot to prepare a handoff against, the latest context clear boundary, the resolved destination, and any blockers.
+
+`args`:
+
+```ts
+{
+  model: string;
+  providerId: string;
+  reasoningLevel?: string;
+  threadId: string;
+}
+```
+
+Returns: `{ snapshotSequence: number; contextBoundarySequence: number; source: { providerId: string; model: string | null; available: boolean; }; destination: { providerId: string; model: string; reasoningLevel: string | null; permissionMode: "accept-edits" | "auto" | "full" | null; }; blockers: { code: "pro…`
 
 ## threads.childSummary
 
@@ -935,6 +952,26 @@ Returns: `{ hostId: string; storageRootPath: string; }`
 ```
 
 Returns: `{ paths: { kind: "file" | "directory"; path: string; name: string; score: number; positions: number[]; }[]; truncated: boolean; storageRootPath: string; }`
+
+## threads.switchProvider
+
+Switches an idle or failed thread to another provider and model. The thread keeps its id, workspace, history and permission mode; the next turn starts a fresh provider session that receives `handoff` once. Retrying with the same `requestId` returns the applied switch.
+
+`args`:
+
+```ts
+{
+  expectedSnapshotSequence: number;
+  handoff: string;
+  model: string;
+  providerId: string;
+  reasoningLevel?: string;
+  requestId: string;
+  threadId: string;
+}
+```
+
+Returns: `{ operationId: string; switchSequence: number; fromProviderId: string; fromModel: string | null; toProviderId: string; toModel: string; reasoningLevel: string | null; alreadyApplied: boolean; }`
 
 ## threads.timeline
 

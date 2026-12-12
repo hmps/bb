@@ -425,6 +425,14 @@ import {
   updateThreadRequestSchema,
 } from "./api-types.js";
 import {
+  checkThreadProviderSwitchRequestSchema,
+  switchThreadProviderRequestSchema,
+  type CheckThreadProviderSwitchRequest,
+  type CheckThreadProviderSwitchResponse,
+  type SwitchThreadProviderRequest,
+  type SwitchThreadProviderResponse,
+} from "./api/thread-provider-switch.js";
+import {
   type ThreadTabsWireResponse,
   type UpdateThreadTabsRequest,
   updateThreadTabsRequestSchema,
@@ -1816,6 +1824,22 @@ export const publicApiRoutes = {
       method: "post",
       request: noRequest<PathId>(),
       response: jsonResponse<OperationResponse>(),
+    }),
+    checkProviderSwitch: defineRoute({
+      path: "/threads/:id/provider-switch/check",
+      method: "post",
+      request: jsonRequest<PathId, CheckThreadProviderSwitchRequest>(
+        checkThreadProviderSwitchRequestSchema,
+      ),
+      response: jsonResponse<CheckThreadProviderSwitchResponse>(),
+    }),
+    switchProvider: defineRoute({
+      path: "/threads/:id/provider-switch",
+      method: "post",
+      request: jsonRequest<PathId, SwitchThreadProviderRequest>(
+        switchThreadProviderRequestSchema,
+      ),
+      response: jsonResponse<SwitchThreadProviderResponse>(),
     }),
     cancelPlan: defineRoute({
       path: "/threads/:id/plan/cancel",

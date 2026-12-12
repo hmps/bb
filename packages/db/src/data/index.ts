@@ -44,6 +44,7 @@ export * from "./sweeps.js";
 export * from "./terminal-sessions.js";
 export * from "./thread-conversation-outlines.js";
 export * from "./thread-plugin-metadata.js";
+export * from "./thread-provider-switch.js";
 export * from "./thread-pruning.js";
 export * from "./thread-purges.js";
 export * from "./thread-run-state.js";

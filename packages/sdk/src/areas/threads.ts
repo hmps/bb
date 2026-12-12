@@ -20,6 +20,10 @@ import {
   threadTabsResponseSchema,
 } from "@bb/server-contract";
 import type {
+  CheckThreadProviderSwitchRequest,
+  CheckThreadProviderSwitchResponse,
+  SwitchThreadProviderRequest,
+  SwitchThreadProviderResponse,
   CreateQueuedMessageRequest,
   CreateThreadRequest,
   QueuedMessageListQuery,
@@ -283,6 +287,8 @@ export type ThreadChildSummaryResult = ThreadChildSummaryResponse;
 export type ThreadDefaultExecutionOptionsResult =
   ResolvedThreadExecutionOptions | null;
 export type ThreadConversationOutlineResult = ThreadConversationOutlineResponse;
+export type ThreadCheckProviderSwitchResult = CheckThreadProviderSwitchResponse;
+export type ThreadSwitchProviderResult = SwitchThreadProviderResponse;
 export type ThreadTimelineTurnSummaryDetailsResult =
   TimelineTurnSummaryDetailsResponse;
 
@@ -463,6 +469,16 @@ export interface ThreadStoragePathsArgs extends Omit<
   includeDirectories: boolean | "true" | "false";
   includeFiles: boolean | "true" | "false";
   limit?: number | string;
+  signal?: AbortSignal;
+  threadId: string;
+}
+
+export interface ThreadCheckProviderSwitchArgs extends CheckThreadProviderSwitchRequest {
+  signal?: AbortSignal;
+  threadId: string;
+}
+
+export interface ThreadSwitchProviderArgs extends SwitchThreadProviderRequest {
   signal?: AbortSignal;
   threadId: string;
 }
@@ -792,6 +808,23 @@ export interface ThreadsArea {
   compact(args: ThreadActionArgs): Promise<ThreadCompactResult>;
   cancelPlan(args: ThreadActionArgs): Promise<ThreadBannerActionResult>;
   clearContext(args: ThreadActionArgs): Promise<ThreadBannerActionResult>;
+  /**
+   * Checks a switch of the thread to another provider and model: returns the
+   * conversation snapshot to prepare a handoff against, the latest context
+   * clear boundary, the resolved destination, and any blockers.
+   */
+  checkProviderSwitch(
+    args: ThreadCheckProviderSwitchArgs,
+  ): Promise<ThreadCheckProviderSwitchResult>;
+  /**
+   * Switches an idle or failed thread to another provider and model. The
+   * thread keeps its id, workspace, history and permission mode; the next turn
+   * starts a fresh provider session that receives `handoff` once. Retrying
+   * with the same `requestId` returns the applied switch.
+   */
+  switchProvider(
+    args: ThreadSwitchProviderArgs,
+  ): Promise<ThreadSwitchProviderResult>;
   clearGoal(args: ThreadActionArgs): Promise<ThreadBannerActionResult>;
   conversationOutline(
     args: ThreadConversationOutlineArgs,
@@ -1990,6 +2023,22 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
         transport.api.v1.threads[":id"].context.clear.$post({
           param: { id: input.threadId },
         }),
+      );
+    },
+    async checkProviderSwitch({ signal, threadId, ...json }) {
+      return transport.readJson(
+        transport.api.v1.threads[":id"]["provider-switch"].check.$post(
+          { param: { id: threadId }, json },
+          ...signalRequestArgs(signal),
+        ),
+      );
+    },
+    async switchProvider({ signal, threadId, ...json }) {
+      return transport.readJson(
+        transport.api.v1.threads[":id"]["provider-switch"].$post(
+          { param: { id: threadId }, json },
+          ...signalRequestArgs(signal),
+        ),
       );
     },
     async cancelPlan(input) {

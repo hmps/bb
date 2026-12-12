@@ -6,6 +6,7 @@ import {
 import type { DbQueryConnection } from "@bb/db";
 import type { PromptInput } from "@bb/domain";
 import { ApiError } from "../../errors.js";
+import { resolvePendingProviderSwitchHandoff } from "./provider-switch-handoff.js";
 import { parseStoredTurnRequestEvent } from "./thread-events.js";
 
 export interface DeferredFirstTurnContext {
@@ -33,7 +34,43 @@ export function getLeadingAgentOnlyInput(input: PromptInput[]): PromptInput[] {
   );
 }
 
+/**
+ * Agent-only context that the next turn must carry: a spawn seed or an
+ * undelivered retry, and the handoff of a provider switch that no turn has
+ * started on yet. A request sent after the switch already carries the handoff
+ * in its stored input, so it is added only when it is missing.
+ */
 export function resolveDeferredFirstTurnContext(
+  db: DbQueryConnection,
+  threadId: string,
+): DeferredFirstTurnContext | null {
+  const requested = resolveRequestedFirstTurnContext(db, threadId);
+  const handoff = resolvePendingProviderSwitchHandoff(db, threadId);
+  if (handoff === null) {
+    return requested;
+  }
+  const requestSequence = Math.max(
+    handoff.switchSequence,
+    requested?.requestSequence ??
+      getLastStoredTurnRequestEvent(db, threadId)?.sequence ??
+      0,
+  );
+  const carried =
+    requested?.input.some(
+      (item) =>
+        item.type === "text" &&
+        handoff.input.type === "text" &&
+        item.text === handoff.input.text,
+    ) ?? false;
+  return {
+    input: carried
+      ? (requested?.input ?? [])
+      : [handoff.input, ...(requested?.input ?? [])],
+    requestSequence,
+  };
+}
+
+function resolveRequestedFirstTurnContext(
   db: DbQueryConnection,
   threadId: string,
 ): DeferredFirstTurnContext | null {

@@ -18,6 +18,7 @@ import type {
   SendMessageRequest,
   ThreadFailedTurn,
 } from "@bb/server-contract";
+import { requireAfterLatestProviderSwitch } from "./provider-switch-handoff.js";
 import { ApiError } from "../../errors.js";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
 import { emitPluginMessageQueued } from "../plugins/plugin-thread-events.js";
@@ -349,6 +350,12 @@ async function dispatchRetry(
   },
 ): Promise<RetryTurnResponse> {
   const { continuation, failed, request, thread } = args;
+  // A turn from before a provider switch ran on another provider and model.
+  requireAfterLatestProviderSwitch(deps.db, {
+    action: "retry",
+    sequence: failed.requestSequence,
+    threadId: thread.id,
+  });
   const chain = retryChain(failed.request);
   const originalRequestId = chain.originalRequestId;
   const inFlightKey = `${thread.id}:${originalRequestId}`;
