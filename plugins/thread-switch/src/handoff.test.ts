@@ -21,7 +21,6 @@ describe("buildHandoff", () => {
 
     const built = buildHandoff({
       threadId: "thr_long",
-      threadTitle: "CSV importer",
       messages,
       budgetChars: 20_000,
     });
@@ -29,7 +28,7 @@ describe("buildHandoff", () => {
     expect(built.text.length).toBeLessThanOrEqual(20_000);
     expect(built.stats.chars).toBe(built.text.length);
     expect(built.stats.messagesRead).toBe(600);
-    expect(built.text).toContain("Thread: thr_long — CSV importer");
+    expect(built.text).toContain("Thread: thr_long\n");
     expect(built.text).toContain(
       "## Original goal [#1]\nBuild a CSV importer for the billing service.",
     );
@@ -44,7 +43,6 @@ describe("buildHandoff", () => {
   it("extracts constraints, decisions, progress and outstanding work with references", () => {
     const built = buildHandoff({
       threadId: "thr_sections",
-      threadTitle: null,
       messages: [
         user(3, "Add rate limiting to the public API."),
         agent(5, "I decided to use a token bucket per API key."),
@@ -73,7 +71,6 @@ describe("buildHandoff", () => {
   it("keeps imperative user constraints and stated plans", () => {
     const built = buildHandoff({
       threadId: "thr_imperative",
-      threadTitle: null,
       messages: [
         user(1, "Add a CSV export button to the report page."),
         agent(3, "I plan a new export-csv module next to the PDF exporter."),
@@ -96,7 +93,6 @@ describe("buildHandoff", () => {
   it("uses the first message a person wrote as the goal, not a system notice", () => {
     const built = buildHandoff({
       threadId: "thr_notice",
-      threadTitle: null,
       messages: [
         {
           seq: 2,
@@ -122,7 +118,6 @@ describe("buildHandoff", () => {
     ).join("\n");
     const built = buildHandoff({
       threadId: "thr_secret",
-      threadTitle: null,
       messages: [
         user(
           1,
@@ -150,7 +145,6 @@ describe("buildHandoff", () => {
   it("reports an empty history instead of inventing a goal", () => {
     const built = buildHandoff({
       threadId: "thr_empty",
-      threadTitle: null,
       messages: [],
       budgetChars: 10_000,
     });

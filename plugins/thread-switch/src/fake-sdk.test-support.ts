@@ -11,10 +11,15 @@ export interface FakeSwitchState {
   rows: HistoryRow[];
   check: SwitchCheck;
   messageCalls: number[];
-  switchCalls: Parameters<SwitchSdk["threads"]["switchProvider"]>[0][];
+  switchCalls: Parameters<
+    SwitchSdk["threads"]["experimental_switchProvider"]
+  >[0][];
   switchError: Error | null;
   switchAlreadyApplied: boolean;
 }
+
+export const FALLBACK_TITLE_WITH_SECRET =
+  "Deploy with key sk-proj-abcdefghijklmnopqrstuvwx1234";
 
 export function makeCheck(overrides: Partial<SwitchCheck> = {}): SwitchCheck {
   return {
@@ -57,12 +62,16 @@ export function createFakeSwitchSdk(rows: HistoryRow[]): {
   const sdk: SwitchSdk = {
     threads: {
       async get(args) {
-        return makeThreadResponse({ id: args.threadId, title: "Importer" });
+        return makeThreadResponse({
+          id: args.threadId,
+          title: null,
+          titleFallback: FALLBACK_TITLE_WITH_SECRET,
+        });
       },
       async defaultExecutionOptions() {
         return null;
       },
-      async checkProviderSwitch() {
+      async experimental_checkProviderSwitch() {
         return state.check;
       },
       async conversationOutline() {
@@ -82,7 +91,7 @@ export function createFakeSwitchSdk(rows: HistoryRow[]): {
           after: state.rows.slice(index + 1, index + 1 + args.after),
         };
       },
-      async switchProvider(args): Promise<SwitchResult> {
+      async experimental_switchProvider(args): Promise<SwitchResult> {
         state.switchCalls.push(args);
         if (state.switchError !== null) throw state.switchError;
         return {

@@ -33,17 +33,21 @@ export interface SwitchSdk {
       ThreadsArea,
       | "get"
       | "defaultExecutionOptions"
-      | "checkProviderSwitch"
-      | "switchProvider"
+      | "experimental_checkProviderSwitch"
+      | "experimental_switchProvider"
     >;
 }
 
 export type SwitchCheck = Awaited<
-  ReturnType<ThreadsArea["checkProviderSwitch"]>
+  ReturnType<ThreadsArea["experimental_checkProviderSwitch"]>
 >;
-export type SwitchResult = Awaited<ReturnType<ThreadsArea["switchProvider"]>>;
+export type SwitchResult = Awaited<
+  ReturnType<ThreadsArea["experimental_switchProvider"]>
+>;
 export type ReasoningLevel = NonNullable<
-  Parameters<ThreadsArea["checkProviderSwitch"]>[0]["reasoningLevel"]
+  Parameters<
+    ThreadsArea["experimental_checkProviderSwitch"]
+  >[0]["reasoningLevel"]
 >;
 
 export interface SwitchTarget {
@@ -162,14 +166,11 @@ export async function prepareSwitch(
   args: PrepareSwitchArgs,
 ): Promise<PreparedSwitch> {
   const signal = args.signal === undefined ? {} : { signal: args.signal };
-  const [check, thread] = await Promise.all([
-    sdk.threads.checkProviderSwitch({
-      threadId: args.threadId,
-      ...args.target,
-      ...signal,
-    }),
-    sdk.threads.get({ threadId: args.threadId, ...signal }),
-  ]);
+  const check = await sdk.threads.experimental_checkProviderSwitch({
+    threadId: args.threadId,
+    ...args.target,
+    ...signal,
+  });
   const budgetChars = handoffBudgetChars(
     check.destination,
     check.handoffMaxChars,
@@ -183,7 +184,6 @@ export async function prepareSwitch(
   });
   const built = buildHandoff({
     threadId: args.threadId,
-    threadTitle: thread.title ?? thread.titleFallback ?? null,
     messages,
     budgetChars,
   });

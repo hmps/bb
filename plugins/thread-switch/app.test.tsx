@@ -36,7 +36,11 @@ class StaleError extends Error {
   readonly code = "stale_snapshot";
 }
 
-function mountSwitch(switchProvider: () => Promise<SwitchResult>) {
+function mountSwitch(
+  switchProvider: () => Promise<SwitchResult>,
+  checkProviderSwitch: () => Promise<ReturnType<typeof makeCheck>> = async () =>
+    makeCheck({ snapshotSequence: 12 }),
+) {
   const rows = evenRows(6);
   const rendered = renderSlot(
     { component: Overlay },
@@ -57,7 +61,7 @@ function mountSwitch(switchProvider: () => Promise<SwitchResult>) {
             permissionMode: "auto",
             source: "client/thread/start",
           }),
-          checkProviderSwitch: async () => makeCheck({ snapshotSequence: 12 }),
+          experimental_checkProviderSwitch: checkProviderSwitch,
           conversationOutline: async () => ({
             items: rows.map(wireOutlineItem),
             maxSeq: 12,
@@ -72,7 +76,7 @@ function mountSwitch(switchProvider: () => Promise<SwitchResult>) {
               after: rows.slice(index + 1).map(wireRow),
             };
           },
-          switchProvider,
+          experimental_switchProvider: switchProvider,
         },
       },
     },
@@ -83,7 +87,7 @@ function mountSwitch(switchProvider: () => Promise<SwitchResult>) {
 
 function switchCalls(rendered: ReturnType<typeof mountSwitch>) {
   return rendered.inspection.sdkCalls
-    .filter((call) => call.method === "threads.switchProvider")
+    .filter((call) => call.method === "threads.experimental_switchProvider")
     .map((call) => call.args[0]);
 }
 
@@ -164,6 +168,82 @@ describe("switch provider dialog", () => {
       "requestId",
       Reflect.get(Object(first), "requestId"),
     );
+  });
+});
+
+describe("switch provider dialog races", () => {
+  it("drops a preparation for an old destination after the user picks a new one", async () => {
+    let releaseFirst: (() => void) | undefined;
+    let checks = 0;
+    mountSwitch(
+      async () => {
+        throw new Error("not called");
+      },
+      async () => {
+        checks += 1;
+        if (checks === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return makeCheck({ snapshotSequence: 12 });
+      },
+    );
+    await screen.findByTestId("bb-provider-model-picker");
+    fireEvent.change(screen.getByLabelText("Provider ID"), {
+      target: { value: "claude-code" },
+    });
+    fireEvent.change(screen.getByLabelText("Model"), {
+      target: { value: "claude-opus-4-8" },
+    });
+    fireEvent.click(screen.getByText("Apply execution selection"));
+    fireEvent.click(screen.getByRole("button", { name: "Prepare summary" }));
+    await screen.findByText("Checking the switch…");
+
+    fireEvent.change(screen.getByLabelText("Model"), {
+      target: { value: "claude-sonnet-4-8" },
+    });
+    fireEvent.click(screen.getByText("Apply execution selection"));
+    expect(screen.queryByText("Checking the switch…")).toBeNull();
+
+    await act(async () => {
+      releaseFirst?.();
+      await Promise.resolve();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByLabelText("Handoff summary")).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>("Model").value).toBe(
+      "claude-sonnet-4-8",
+    );
+  });
+
+  it("locks the destination while the switch applies", async () => {
+    let finish: ((result: SwitchResult) => void) | undefined;
+    mountSwitch(
+      () =>
+        new Promise<SwitchResult>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await pickAndPrepare();
+    const picker = screen.getByTestId("bb-provider-model-picker");
+    expect(picker.dataset.disabled).toBe("false");
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+    await waitFor(() => expect(picker.dataset.disabled).toBe("true"));
+    await act(async () => {
+      finish?.({
+        operationId: "op_1",
+        switchSequence: 13,
+        fromProviderId: "codex",
+        fromModel: "gpt-5",
+        toProviderId: "claude-code",
+        toModel: "claude-opus-4-8",
+        reasoningLevel: "medium",
+        alreadyApplied: false,
+      });
+      await Promise.resolve();
+    });
   });
 });
 

@@ -193,7 +193,7 @@ export function ThreadSwitchDialog({ target }: { target: Target }) {
     setError(null);
     setPhase({ ...preview, applying: true });
     try {
-      const result = await sdk.threads.switchProvider({
+      const result = await sdk.threads.experimental_switchProvider({
         threadId: target.threadId,
         providerId: preview.selection.providerId,
         model: preview.selection.model,
@@ -254,9 +254,12 @@ export function ThreadSwitchDialog({ target }: { target: Target }) {
           </span>
           <ProviderModelPicker
             value={phase.selection}
-            onChange={(selection) =>
-              setPhase({ kind: "pick", current: phase.current, selection })
-            }
+            onChange={(selection) => {
+              abortRef.current?.abort();
+              setError(null);
+              setPhase({ kind: "pick", current: phase.current, selection });
+            }}
+            disabled={phase.kind === "preview" && phase.applying}
             allowProviderChange
             {...(routing === undefined ? {} : { routing })}
           />

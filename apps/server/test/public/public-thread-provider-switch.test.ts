@@ -4,7 +4,11 @@ import {
   getThread,
 } from "@bb/db";
 import {
+  THREAD_PROVIDER_COMMANDS_STATE_KIND,
   THREAD_PROVIDER_SWITCH_OPERATION,
+  THREAD_SESSION_OPTIONS_STATE_KIND,
+  THREAD_SESSION_OPTION_SELECTIONS_STATE_KIND,
+  threadScope,
   turnScope,
   type AvailableModel,
   type PromptInput,
@@ -13,6 +17,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveDeferredFirstTurnContext } from "../../src/services/threads/deferred-first-turn-context.js";
 import { resolvePendingProviderSwitchHandoff } from "../../src/services/threads/provider-switch-handoff.js";
 import { runThreadLifecycleTransaction } from "../../src/services/threads/lifecycle/run.js";
+import {
+  readThreadContextWindowUsage,
+  readThreadHeadState,
+} from "../../src/services/threads/thread-head-state.js";
+import { resolvePendingThreadSessionOptions } from "../../src/services/threads/thread-session-options.js";
 import { availableModelFixture } from "../helpers/available-models.js";
 import {
   EMPTY_WORKSPACE_AGENT_CONTEXT,
@@ -56,6 +65,8 @@ const MODELS: Record<
         reasoningLevels: ["low", "medium", "high"],
         isDefault: true,
       }),
+      // ACP catalogs report no per-model reasoning efforts.
+      availableModelFixture({ model: "claude-acp", reasoningLevels: [] }),
     ],
     selectedOnlyModels: [],
   },
@@ -133,6 +144,12 @@ function registerResponder(
 
 type Responder = ReturnType<typeof registerResponder>;
 
+async function failedTurn(harness: TestAppHarness, threadId: string) {
+  const response = await harness.app.request(`/api/v1/threads/${threadId}`);
+  expect(response.status).toBe(200);
+  return ((await response.json()) as { failedTurn: unknown }).failedTurn;
+}
+
 function postJson(harness: TestAppHarness, path: string, body: unknown) {
   return harness.app.request(path, {
     method: "POST",
@@ -152,7 +169,7 @@ interface CheckBody {
 async function check(
   harness: TestAppHarness,
   threadId: string,
-  target: { providerId: string; model: string },
+  target: { providerId: string; model: string; reasoningLevel?: string },
 ): Promise<CheckBody> {
   const response = await postJson(
     harness,
@@ -669,6 +686,8 @@ describe("provider switch with failed and earlier turns", () => {
       });
       expect(switched.status).toBe(200);
 
+      // The failed turn ran on the old session, so the thread offers no retry.
+      expect(await failedTurn(harness, threadId)).toBeNull();
       const retry = await postJson(
         harness,
         `/api/v1/threads/${threadId}/retry`,
@@ -687,6 +706,276 @@ describe("provider switch with failed and earlier turns", () => {
         message: expect.stringContaining("switched provider"),
       });
       expect(commands(responder, "thread.start")).toEqual([]);
+    });
+  });
+});
+
+describe("provider switch boundaries", () => {
+  it("drops a pending handoff when the context is cleared after the switch", async () => {
+    await withTestHarness(async (harness) => {
+      const fixture = seedFixture(harness);
+      const responder = registerResponder(harness, fixture);
+      const threadId = fixture.thread.id;
+      const switched = await switchTo(harness, threadId, {
+        providerId: "claude-code",
+        model: "claude-opus-4-8",
+        handoff: "HANDOFF-BEFORE-CLEAR",
+        requestId: "switch-then-clear",
+      });
+      expect(switched.status).toBe(200);
+
+      const cleared = await postJson(
+        harness,
+        `/api/v1/threads/${threadId}/context/clear`,
+        {},
+      );
+      expect(cleared.status).toBe(200);
+      expect(
+        resolvePendingProviderSwitchHandoff(harness.db, threadId),
+      ).toBeNull();
+      expect(resolveDeferredFirstTurnContext(harness.db, threadId)).toBeNull();
+
+      expect((await send(harness, threadId, "After clear")).status).toBe(200);
+      await vi.waitFor(() =>
+        expect(commands(responder, "thread.start")).toHaveLength(1),
+      );
+      const texts = inputTexts(
+        commands(responder, "thread.start")[0] as { input: PromptInput[] },
+      );
+      expect(texts.join("\n")).not.toContain("HANDOFF-BEFORE-CLEAR");
+      expect(texts.at(-1)).toBe("After clear");
+    });
+  });
+
+  it("carries only the latest handoff after a failed start and a second switch", async () => {
+    await withTestHarness(async (harness) => {
+      const fixture = seedFixture(harness);
+      const responder = registerResponder(harness, fixture, { failStarts: 1 });
+      const threadId = fixture.thread.id;
+      expect(
+        (
+          await switchTo(harness, threadId, {
+            providerId: "claude-code",
+            model: "claude-opus-4-8",
+            handoff: "HANDOFF-A-TO-B",
+            requestId: "switch-a-b",
+          })
+        ).status,
+      ).toBe(200);
+      await send(harness, threadId, "Fails on B");
+      await vi.waitFor(() =>
+        expect(getThread(harness.db, threadId)?.status).toBe("error"),
+      );
+
+      expect(
+        (
+          await switchTo(harness, threadId, {
+            providerId: "codex",
+            model: "gpt-5",
+            handoff: "HANDOFF-B-TO-C",
+            requestId: "switch-b-c",
+          })
+        ).status,
+      ).toBe(200);
+      const deferred = JSON.stringify(
+        resolveDeferredFirstTurnContext(harness.db, threadId)?.input,
+      );
+      expect(deferred).toContain("HANDOFF-B-TO-C");
+      expect(deferred).not.toContain("HANDOFF-A-TO-B");
+      expect(deferred).not.toContain("Fails on B");
+      expect(await failedTurn(harness, threadId)).toBeNull();
+
+      // The composer sends with `steer-if-active`, which accepts an errored thread.
+      const sendC = await postJson(
+        harness,
+        `/api/v1/threads/${threadId}/send`,
+        {
+          mode: "steer-if-active",
+          input: [{ type: "text", text: "First on C" }],
+        },
+      );
+      expect(sendC.status).toBe(200);
+      await vi.waitFor(() =>
+        expect(commands(responder, "thread.start")).toHaveLength(2),
+      );
+      const texts = inputTexts(
+        commands(responder, "thread.start")[1] as {
+          providerId: string;
+          input: PromptInput[];
+        },
+      );
+      expect(texts.filter((t) => t.includes("HANDOFF-B-TO-C"))).toHaveLength(1);
+      expect(texts.join("\n")).not.toContain("HANDOFF-A-TO-B");
+      expect(texts.join("\n")).not.toContain("Fails on B");
+      expect(texts.at(-1)).toBe("First on C");
+    });
+  });
+
+  it("tells open composers to reload the default execution options", async () => {
+    await withTestHarness(async (harness) => {
+      const fixture = seedFixture(harness);
+      registerResponder(harness, fixture);
+      const notify = vi.spyOn(harness.deps.hub, "notifyThread");
+      const switched = await switchTo(harness, fixture.thread.id, {
+        providerId: "claude-code",
+        model: "claude-opus-4-8",
+        handoff: "summary",
+        requestId: "switch-notify",
+      });
+      expect(switched.status).toBe(200);
+      expect(notify).toHaveBeenCalledWith(
+        fixture.thread.id,
+        expect.arrayContaining(["environment-changed"]),
+        expect.anything(),
+      );
+    });
+  });
+
+  it("hides state that the previous provider reported", async () => {
+    await withTestHarness(async (harness) => {
+      const fixture = seedFixture(harness);
+      registerResponder(harness, fixture);
+      const threadId = fixture.thread.id;
+      const providerThreadId = "provider-a-original";
+      const seed = (
+        type:
+          | "thread/extensionState/updated"
+          | "thread/contextWindowUsage/updated"
+          | "provider/modelFallback",
+        data: Record<string, unknown>,
+      ) =>
+        seedEvent(harness.deps, {
+          threadId,
+          environmentId: fixture.environment.id,
+          providerThreadId,
+          sequence: getLatestThreadSequence(harness.db, { threadId }) + 1,
+          type,
+          scope:
+            type === "provider/modelFallback"
+              ? turnScope("turn-a")
+              : threadScope(),
+          data,
+        });
+      seed("thread/extensionState/updated", {
+        kind: THREAD_SESSION_OPTIONS_STATE_KIND,
+        payload: {
+          options: [
+            {
+              id: "effort",
+              label: "Effort",
+              type: "select",
+              value: "medium",
+              values: [
+                { id: "medium", label: "Medium" },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
+      });
+      seed("thread/extensionState/updated", {
+        kind: THREAD_SESSION_OPTION_SELECTIONS_STATE_KIND,
+        payload: { selections: { effort: "high" } },
+      });
+      seed("thread/extensionState/updated", {
+        kind: THREAD_PROVIDER_COMMANDS_STATE_KIND,
+        payload: { commands: [{ name: "old-command", description: "Old" }] },
+      });
+      seed("thread/contextWindowUsage/updated", {
+        contextWindowUsage: {
+          usedTokens: 150_000,
+          modelContextWindow: 200_000,
+          estimated: false,
+        },
+      });
+      seed("provider/modelFallback", {
+        threadId,
+        providerThreadId,
+        originalModel: "gpt-5",
+        fallbackModel: "gpt-5-mini",
+        reason: "provider",
+        message: "Switched to gpt-5-mini.",
+      });
+      const options = {
+        compactionOfferEnabled: false,
+        extensionStateKinds: [],
+        planCommand: null,
+      } as const;
+      const before = readThreadHeadState(
+        harness.db,
+        getThread(harness.db, threadId)!,
+        options,
+      );
+      expect(before.sessionOptions).not.toBeNull();
+      expect(before.providerCommands).not.toBeNull();
+      expect(before.modelFallback).not.toBeNull();
+      expect(
+        readThreadContextWindowUsage(harness.db, {
+          compactionOfferEnabled: false,
+          threadId,
+        }),
+      ).not.toBeNull();
+      expect(resolvePendingThreadSessionOptions(harness.db, threadId)).toEqual({
+        effort: "high",
+      });
+
+      expect(
+        (
+          await switchTo(harness, threadId, {
+            providerId: "claude-code",
+            model: "claude-opus-4-8",
+            handoff: "summary",
+            requestId: "switch-state",
+          })
+        ).status,
+      ).toBe(200);
+
+      const after = readThreadHeadState(
+        harness.db,
+        getThread(harness.db, threadId)!,
+        options,
+      );
+      expect(after.sessionOptions).toBeNull();
+      expect(after.providerCommands).toBeNull();
+      expect(after.modelFallback).toBeNull();
+      expect(
+        readThreadContextWindowUsage(harness.db, {
+          compactionOfferEnabled: false,
+          threadId,
+        }),
+      ).toBeNull();
+      expect(resolvePendingThreadSessionOptions(harness.db, threadId)).toEqual(
+        {},
+      );
+    });
+  });
+
+  it("checks a reasoning level against provider levels when the model reports none", async () => {
+    await withTestHarness(async (harness) => {
+      const fixture = seedFixture(harness);
+      registerResponder(harness, fixture);
+      const registry = harness.deps.providerRegistry;
+      const original = registry.getServerCapabilities.bind(registry);
+      vi.spyOn(registry, "getServerCapabilities").mockImplementation((id) => {
+        const capabilities = original(id);
+        return id === "claude-code" && capabilities !== null
+          ? { ...capabilities, reasoningLevels: ["low", "medium", "high"] }
+          : capabilities;
+      });
+      const target = { providerId: "claude-code", model: "claude-acp" };
+
+      const unsupported = await check(harness, fixture.thread.id, {
+        ...target,
+        reasoningLevel: "none",
+      });
+      expect(unsupported.blockers.map(({ code }) => code)).toContain(
+        "reasoning_level_unsupported",
+      );
+      const supported = await check(harness, fixture.thread.id, {
+        ...target,
+        reasoningLevel: "high",
+      });
+      expect(supported.blockers).toEqual([]);
     });
   });
 });

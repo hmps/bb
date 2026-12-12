@@ -812,8 +812,9 @@ export interface ThreadsArea {
    * Checks a switch of the thread to another provider and model: returns the
    * conversation snapshot to prepare a handoff against, the latest context
    * clear boundary, the resolved destination, and any blockers.
+   * Experimental: see docs/api_to_audit.md.
    */
-  checkProviderSwitch(
+  experimental_checkProviderSwitch(
     args: ThreadCheckProviderSwitchArgs,
   ): Promise<ThreadCheckProviderSwitchResult>;
   /**
@@ -821,8 +822,9 @@ export interface ThreadsArea {
    * thread keeps its id, workspace, history and permission mode; the next turn
    * starts a fresh provider session that receives `handoff` once. Retrying
    * with the same `requestId` returns the applied switch.
+   * Experimental: see docs/api_to_audit.md.
    */
-  switchProvider(
+  experimental_switchProvider(
     args: ThreadSwitchProviderArgs,
   ): Promise<ThreadSwitchProviderResult>;
   clearGoal(args: ThreadActionArgs): Promise<ThreadBannerActionResult>;
@@ -2025,7 +2027,7 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
         }),
       );
     },
-    async checkProviderSwitch({ signal, threadId, ...json }) {
+    async experimental_checkProviderSwitch({ signal, threadId, ...json }) {
       return transport.readJson(
         transport.api.v1.threads[":id"]["provider-switch"].check.$post(
           { param: { id: threadId }, json },
@@ -2033,7 +2035,7 @@ export function createThreadsArea(args: CreateSdkAreaArgs): ThreadsArea {
         ),
       );
     },
-    async switchProvider({ signal, threadId, ...json }) {
+    async experimental_switchProvider({ signal, threadId, ...json }) {
       return transport.readJson(
         transport.api.v1.threads[":id"]["provider-switch"].$post(
           { param: { id: threadId }, json },

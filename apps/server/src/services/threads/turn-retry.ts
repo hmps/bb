@@ -18,7 +18,10 @@ import type {
   SendMessageRequest,
   ThreadFailedTurn,
 } from "@bb/server-contract";
-import { requireAfterLatestProviderSwitch } from "./provider-switch-handoff.js";
+import {
+  isAtOrBeforeLatestProviderSwitch,
+  requireAfterLatestProviderSwitch,
+} from "./provider-switch-handoff.js";
 import { ApiError } from "../../errors.js";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
 import { emitPluginMessageQueued } from "../plugins/plugin-thread-events.js";
@@ -52,7 +55,7 @@ function hasQueuedRetryFor(
 
 type FailedTurnLookup =
   | { kind: "found"; failed: FailedTurnRecord }
-  | { kind: "none"; message: string };
+  | { kind: "none"; code?: "provider_switched"; message: string };
 
 /**
  * The failed turn a retry re-submits.
@@ -97,6 +100,18 @@ function findFailedTurn(
       message: `Thread ${thread.id} failed before it dispatched a turn, so there is nothing to retry.`,
     };
   }
+  if (
+    isAtOrBeforeLatestProviderSwitch(deps.db, {
+      threadId: thread.id,
+      sequence: failed.requestSequence,
+    })
+  ) {
+    return {
+      kind: "none",
+      code: "provider_switched",
+      message: `Thread ${thread.id} switched provider after its failed turn, which ran in another provider session. Send a new message instead.`,
+    };
+  }
   return { kind: "found", failed };
 }
 
@@ -138,7 +153,7 @@ function requireFailedTurn(
   const { thread } = args;
   const found = findFailedTurn(deps, thread);
   if (found.kind === "none") {
-    throw new ApiError(409, "no_failed_turn", found.message);
+    throw new ApiError(409, found.code ?? "no_failed_turn", found.message);
   }
   const { failed } = found;
   if (

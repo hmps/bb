@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createFakeSwitchSdk,
   evenRows,
+  FALLBACK_TITLE_WITH_SECRET,
   makeCheck,
 } from "./fake-sdk.test-support";
 import {
@@ -116,10 +117,31 @@ describe("prepareSwitch", () => {
     expect(prepared.budgetChars).toBe(60_000);
     expect(prepared.contextKnown).toBe(true);
     expect(prepared.stats.messagesRead).toBe(10);
-    expect(prepared.handoff).toContain("Thread: thr_1 — Importer");
+    expect(prepared.handoff).toContain("Thread: thr_1\n");
     expect(prepared.handoff).toContain("## Original goal [#22]\nask 22");
     expect(prepared.handoff).toContain("### [#40] Agent\nanswer 40");
     expect(prepared.handoff).not.toContain("ask 18");
     expect(prepared.handoff).not.toContain("ask 42");
+  });
+
+  it("leaves the thread title out, so a fallback title cannot leak a secret or cleared text", async () => {
+    const { sdk } = createFakeSwitchSdk([
+      {
+        messageSeq: 2,
+        role: "user",
+        initiator: "user",
+        text: FALLBACK_TITLE_WITH_SECRET,
+      },
+      { messageSeq: 4, role: "assistant", text: "Deploying now." },
+    ]);
+
+    const prepared = await prepareSwitch(sdk, {
+      threadId: "thr_1",
+      target: { providerId: "claude-code", model: "claude-opus-4-8" },
+    });
+
+    expect(prepared.handoff).not.toContain("sk-proj-");
+    expect(prepared.handoff).toContain("Deploy with key [redacted]");
+    expect(prepared.stats.redactions).toBeGreaterThan(0);
   });
 });

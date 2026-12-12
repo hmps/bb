@@ -108,7 +108,7 @@ export function registerThreadSwitchCli(
           positionals: THREAD_POSITIONAL,
           options: TARGET_OPTIONS,
           async run(input, ctx) {
-            const check = await sdk.threads.checkProviderSwitch({
+            const check = await sdk.threads.experimental_checkProviderSwitch({
               threadId: input.positionals.thread,
               ...readTarget(input.options),
               ...signalOf(ctx),
@@ -210,7 +210,7 @@ export function registerThreadSwitchCli(
             }
             let result;
             try {
-              result = await sdk.threads.switchProvider({
+              result = await sdk.threads.experimental_switchProvider({
                 threadId,
                 ...target,
                 requestId,

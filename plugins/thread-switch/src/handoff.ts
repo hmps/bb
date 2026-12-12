@@ -7,7 +7,6 @@ export interface HandoffMessage {
 
 export interface BuildHandoffArgs {
   threadId: string;
-  threadTitle: string | null;
   messages: readonly HandoffMessage[];
   budgetChars: number;
 }
@@ -182,7 +181,7 @@ export function buildHandoff(args: BuildHandoffArgs): BuiltHandoff {
 
   const structured: string[] = [
     "# Thread handoff",
-    `Thread: ${args.threadId}${args.threadTitle ? ` — ${oneLine(args.threadTitle)}` : ""}`,
+    `Thread: ${args.threadId}`,
     `Prepared locally from ${messages.length} visible messages. It quotes the conversation and can miss detail; [#seq] marks the source message.`,
     "",
     goal === undefined

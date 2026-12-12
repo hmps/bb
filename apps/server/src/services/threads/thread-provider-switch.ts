@@ -14,6 +14,7 @@ import {
 import {
   THREAD_PROVIDER_SWITCH_HANDOFF_MAX_CHARS,
   THREAD_PROVIDER_SWITCH_OPERATION,
+  isStandardReasoningLevel,
   reconcileReasoningLevel,
   threadScope,
   type AvailableModel,
@@ -136,18 +137,27 @@ function resolveDestinationReasoningLevel(
     requested: ReasoningLevel | undefined;
   },
 ): { reasoningLevel: ReasoningLevel | null; unsupported: boolean } {
-  const supported: readonly ReasoningLevel[] = args.entry
-    ? args.entry.supportedReasoningEfforts.map(
-        (effort) => effort.reasoningEffort,
-      )
-    : getSupportedReasoningLevelsForProvider(
-        deps.providerRegistry,
-        args.providerId,
-      );
+  // A catalog entry with no reasoning efforts (ACP models) leaves the
+  // provider's levels in force; sends validate against those.
+  const modelLevels =
+    args.entry?.supportedReasoningEfforts.map(
+      (effort) => effort.reasoningEffort,
+    ) ?? [];
+  const supported: readonly ReasoningLevel[] =
+    modelLevels.length > 0
+      ? modelLevels
+      : getSupportedReasoningLevelsForProvider(
+          deps.providerRegistry,
+          args.providerId,
+        );
   if (args.requested !== undefined) {
     return {
       reasoningLevel: args.requested,
-      unsupported: supported.length > 0 && !supported.includes(args.requested),
+      unsupported:
+        supported.length > 0 &&
+        !supported.includes(args.requested) &&
+        // Like send validation, provider levels bound only standard levels.
+        (modelLevels.length > 0 || isStandardReasoningLevel(args.requested)),
     };
   }
   if (supported.length === 0) {
@@ -564,9 +574,11 @@ export async function switchThreadProvider(
       );
       const switched = getThread(deps.db, thread.id);
       if (switched !== null) {
+        // `environment-changed` refreshes the cached default execution options
+        // that an open composer sends, so its next message uses the new model.
         deps.hub.notifyThread(
           switched.id,
-          ["title-changed", "status-changed"],
+          ["title-changed", "status-changed", "environment-changed"],
           buildThreadStatusChangeMetadata(deps, switched),
         );
       }

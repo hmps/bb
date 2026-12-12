@@ -6,7 +6,10 @@ import {
 import type { DbQueryConnection } from "@bb/db";
 import type { PromptInput } from "@bb/domain";
 import { ApiError } from "../../errors.js";
-import { resolvePendingProviderSwitchHandoff } from "./provider-switch-handoff.js";
+import {
+  readSessionBoundary,
+  resolvePendingProviderSwitchHandoff,
+} from "./provider-switch-handoff.js";
 import { parseStoredTurnRequestEvent } from "./thread-events.js";
 
 export interface DeferredFirstTurnContext {
@@ -76,6 +79,11 @@ function resolveRequestedFirstTurnContext(
 ): DeferredFirstTurnContext | null {
   const row = getLastStoredTurnRequestEvent(db, threadId);
   if (!row || row.type !== "client/turn/requested") {
+    return null;
+  }
+  // A context clear or provider switch after the request ends the session it
+  // was meant for, so its undelivered context does not carry over.
+  if (row.sequence <= readSessionBoundary(db, threadId)) {
     return null;
   }
   const request = parseStoredTurnRequestEvent(row);
