@@ -1,4 +1,6 @@
+import { THREAD_PROVIDER_SWITCH_OPERATION, threadScope } from "@bb/domain";
 import type { DbConnection } from "../../src/connection.js";
+import { appendStoredThreadEventsInTransaction } from "../../src/data/events.js";
 import { bumpThreadEventRewriteGeneration } from "../../src/data/event-rewrite-generation.js";
 import {
   createPromptHistoryEntry,
@@ -112,6 +114,10 @@ import {
   markThreadProvisioningStartupContextDispatched,
   setProvisioningThreadStartupContext,
 } from "../../src/data/threads.js";
+import {
+  getLatestCompletedThreadProviderSwitch,
+  setThreadProviderSelection,
+} from "../../src/data/thread-provider-switch.js";
 import { listDeletedProjectIds } from "../../src/data/projects.js";
 import { listProvisioningEnvironmentIds } from "../../src/data/environments.js";
 import {
@@ -140,6 +146,7 @@ import {
 
 import { getOwnerUserId } from "../../src/data/users.js";
 const THREADS = "packages/db/src/data/threads.ts";
+const THREAD_PROVIDER_SWITCH = "packages/db/src/data/thread-provider-switch.ts";
 const SECTIONS = "packages/db/src/data/thread-sections.ts";
 const RUN_STATE = "packages/db/src/data/thread-run-state.ts";
 const TABS = "packages/db/src/data/thread-tabs.ts";
@@ -161,6 +168,38 @@ const PURGE_ROWS = 128;
 const FORK_HISTORY_COPY_BATCH_ROWS = 10;
 const TIMELINE_WINDOW_TURNS = 90;
 const THREAD_SEARCH_LIMIT_PER_GROUP_MAX = 50;
+
+function prepareThreadProviderSwitchEvents(
+  db: DbConnection,
+  fixture: HistoryFixture,
+): void {
+  db.transaction((tx) =>
+    appendStoredThreadEventsInTransaction(tx, [
+      {
+        threadId: fixture.threadId,
+        scope: threadScope(),
+        type: "system/operation",
+        data: {
+          message: "Provider switch completed",
+          operation: THREAD_PROVIDER_SWITCH_OPERATION,
+          operationId: "query-cost-provider-switch-1",
+          status: "completed",
+        },
+      },
+      {
+        threadId: fixture.threadId,
+        scope: threadScope(),
+        type: "system/operation",
+        data: {
+          message: "Provider switch completed",
+          operation: THREAD_PROVIDER_SWITCH_OPERATION,
+          operationId: "query-cost-provider-switch-2",
+          status: "completed",
+        },
+      },
+    ]),
+  );
+}
 
 function turnAt(fixture: HistoryFixture, index: number): HistoryTurn {
   const turn = fixture.turns.at(index);
@@ -416,6 +455,35 @@ const THREAD_CASES: readonly QueryCostCase<ThreadsSeed>[] = [
         threadId: fixture.threadId,
         modelOverride: "gpt-5",
         reasoningLevelOverride: "high",
+      }),
+  },
+  {
+    name: `${THREAD_PROVIDER_SWITCH}#setThreadProviderSelection`,
+    run: (db, fixture) =>
+      setThreadProviderSelection(db, {
+        modelOverride: "query-cost-model",
+        providerId: "query-cost-provider",
+        reasoningLevelOverride: null,
+        threadId: fixture.threadId,
+      }),
+  },
+  {
+    name: `${THREAD_PROVIDER_SWITCH}#getLatestCompletedThreadProviderSwitch`,
+    variant: "bounded",
+    prepare: prepareThreadProviderSwitchEvents,
+    run: (db, fixture) =>
+      getLatestCompletedThreadProviderSwitch(db, {
+        atOrBeforeSequence: fixture.latestSequence + 1,
+        threadId: fixture.threadId,
+      }),
+  },
+  {
+    name: `${THREAD_PROVIDER_SWITCH}#getLatestCompletedThreadProviderSwitch`,
+    variant: "unbounded",
+    prepare: prepareThreadProviderSwitchEvents,
+    run: (db, fixture) =>
+      getLatestCompletedThreadProviderSwitch(db, {
+        threadId: fixture.threadId,
       }),
   },
   {
