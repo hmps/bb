@@ -30,7 +30,7 @@ const TARGET_OPTIONS = {
   },
   model: {
     type: "string",
-    description: "Destination model id, as `bb models` lists it",
+    description: "Destination model id, as `bb provider models` lists it",
     required: true,
   },
   reasoning: {
@@ -159,7 +159,7 @@ export function registerThreadSwitchCli(
         apply: cliCommand({
           summary: "Switch the thread now",
           description:
-            "Without --handoff it prepares the summary the same way preview does. A retry with the same --request-id never switches twice.",
+            "Without --handoff it prepares the summary the same way preview does. A retry with the same --request-id never switches twice and reports the switch it already made.",
           positionals: THREAD_POSITIONAL,
           options: {
             ...TARGET_OPTIONS,
@@ -174,7 +174,7 @@ export function registerThreadSwitchCli(
               min: 0,
               max: Number.MAX_SAFE_INTEGER,
               description:
-                "Snapshot sequence the edited handoff was prepared against",
+                "Switch only if the thread is still at this snapshot sequence; required with --handoff",
             },
             "request-id": {
               type: "string",
@@ -184,25 +184,29 @@ export function registerThreadSwitchCli(
           async run(input, ctx) {
             const threadId = input.positionals.thread;
             const target = readTarget(input.options);
-            const requestId =
-              input.options["request-id"] ?? newSwitchRequestId();
-            let handoff = input.options.handoff;
-            let snapshot = input.options.snapshot;
-            if (handoff !== undefined && snapshot === undefined) {
-              throw new PluginCliError("--handoff needs --snapshot", {
-                code: "missing_required",
-                hint: "Use the snapshot sequence that preview printed for this handoff.",
-              });
-            }
-            if (handoff === undefined || snapshot === undefined) {
+            const retryRequestId = input.options["request-id"];
+            const requestId = retryRequestId ?? newSwitchRequestId();
+            const givenSnapshot = input.options.snapshot;
+            let handoff: string;
+            let snapshot: number;
+            if (input.options.handoff !== undefined) {
+              if (givenSnapshot === undefined) {
+                throw new PluginCliError("--handoff needs --snapshot", {
+                  code: "missing_required",
+                  hint: "Use the snapshot sequence that preview printed for this handoff.",
+                });
+              }
+              handoff = input.options.handoff;
+              snapshot = givenSnapshot;
+            } else {
               const prepared = await prepareSwitch(sdk, {
                 threadId,
                 target,
                 ...signalOf(ctx),
               });
-              failOnBlockers(prepared.check);
+              if (retryRequestId === undefined) failOnBlockers(prepared.check);
               handoff = prepared.handoff;
-              snapshot = prepared.check.snapshotSequence;
+              snapshot = givenSnapshot ?? prepared.check.snapshotSequence;
             }
             let result;
             try {

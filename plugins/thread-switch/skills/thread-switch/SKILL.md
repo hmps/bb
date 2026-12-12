@@ -17,15 +17,17 @@ before. That first turn receives a handoff summary once, as agent-only context.
 bb thread-switch check   <thread> --provider <id> --model <model> [--reasoning <level>] [--json]
 bb thread-switch preview <thread> --provider <id> --model <model> [--reasoning <level>] [--json]
 bb thread-switch apply   <thread> --provider <id> --model <model> [--reasoning <level>]
-                         [--handoff-stdin --snapshot <seq>] [--request-id <id>] [--json]
+                         [--handoff-stdin] [--snapshot <seq>] [--request-id <id>] [--json]
 ```
 
 - `check` lists blockers and exits 1 when there is one.
 - `preview` changes nothing. It prints the handoff and the snapshot sequence.
 - `apply` switches. Without `--handoff` it prepares the summary like `preview`.
   To send an edited summary, pass it with `--handoff-stdin` and the
-  `--snapshot` that `preview --json` returned.
-- A retry with the same `--request-id` never switches twice.
+  `--snapshot` that `preview --json` returned. `--snapshot` alone makes
+  `apply` refuse to switch when the thread moved past that sequence.
+- A retry with the same `--request-id` never switches twice. It prints
+  `Already switched` when the first attempt applied.
 
 ## Rules
 

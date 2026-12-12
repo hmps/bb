@@ -13,6 +13,7 @@ export interface FakeSwitchState {
   messageCalls: number[];
   switchCalls: Parameters<SwitchSdk["threads"]["switchProvider"]>[0][];
   switchError: Error | null;
+  switchAlreadyApplied: boolean;
 }
 
 export function makeCheck(overrides: Partial<SwitchCheck> = {}): SwitchCheck {
@@ -51,6 +52,7 @@ export function createFakeSwitchSdk(rows: HistoryRow[]): {
     messageCalls: [],
     switchCalls: [],
     switchError: null,
+    switchAlreadyApplied: false,
   };
   const sdk: SwitchSdk = {
     threads: {
@@ -91,7 +93,7 @@ export function createFakeSwitchSdk(rows: HistoryRow[]): {
           toProviderId: args.providerId,
           toModel: args.model,
           reasoningLevel: args.reasoningLevel ?? null,
-          alreadyApplied: false,
+          alreadyApplied: state.switchAlreadyApplied,
         };
       },
     },

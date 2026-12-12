@@ -70,6 +70,29 @@ describe("buildHandoff", () => {
     expect(built.text).not.toContain("## Earlier messages");
   });
 
+  it("keeps imperative user constraints and stated plans", () => {
+    const built = buildHandoff({
+      threadId: "thr_imperative",
+      threadTitle: null,
+      messages: [
+        user(1, "Add a CSV export button to the report page."),
+        agent(3, "I plan a new export-csv module next to the PDF exporter."),
+        user(5, "Use semicolons as the separator for Swedish Excel."),
+        agent(7, "Changed the separator to a semicolon."),
+        user(9, "Add the tooltip. Skip the docs for now."),
+        user(11, "Users like the new button a lot."),
+      ],
+      budgetChars: 20_000,
+    });
+
+    expect(built.text).toContain(
+      "## User constraints and corrections\n- [#5] Use semicolons as the separator for Swedish Excel.\n- [#9] Skip the docs for now.\n\n",
+    );
+    expect(built.text).toContain(
+      "## Decisions\n- [#3] I plan a new export-csv module next to the PDF exporter.\n- [#7] Changed the separator to a semicolon.\n\n",
+    );
+  });
+
   it("uses the first message a person wrote as the goal, not a system notice", () => {
     const built = buildHandoff({
       threadId: "thr_notice",

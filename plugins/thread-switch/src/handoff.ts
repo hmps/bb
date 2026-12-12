@@ -56,9 +56,9 @@ const REASONING_BLOCK =
   /<(thinking|reasoning|antml:thinking)>[\s\S]*?(?:<\/\1>|$)/gi;
 
 const CONSTRAINT_PATTERN =
-  /\b(?:must|never|always|only|don'?t|do not|instead|actually|should(?:n'?t)?|make sure|avoid|keep|without|prefer|no longer|stop|wrong|not what|rather)\b/i;
+  /\b(?:must|never|always|only|don'?t|do not|instead|actually|should(?:n'?t)?|make sure|avoid|keep|without|prefer|no longer|stop|wrong|not what|rather|correction|skip)\b|^(?:also )?use\b/i;
 const DECISION_PATTERN =
-  /\b(?:decid(?:e|ed)|decision|chose|choose|going with|we(?:'ll| will) use|i(?:'ll| will) use|agreed|approach|plan is|opt(?:ed)? for|settled on)\b/i;
+  /\b(?:decid(?:e|ed)|decision|chose|choose|going with|we(?:'ll| will) use|i(?:'ll| will) use|agreed|approach|plan is|opt(?:ed)? for|settled on|i plan|plan to|changed (?:the |it )?\S+ to|switched to)\b/i;
 const PROGRESS_PATTERN =
   /\b(?:done|implemented|added|fixed|created|updated|completed|passes|passed|merged|committed|pushed|verified|refactored|removed|renamed|wrote|built)\b/i;
 const OUTSTANDING_PATTERN =

@@ -109,6 +109,23 @@ describe("thread-switch CLI", () => {
     expect(state.switchCalls[0]?.requestId).toMatch(/^thread-switch-/u);
   });
 
+  it("apply keeps a given snapshot when it prepares the handoff", async () => {
+    const { harness, state } = setup();
+
+    const result = await harness.behavior.runCli([
+      "apply",
+      "thr_1",
+      ...TARGET,
+      "--snapshot",
+      "17",
+    ]);
+
+    expect(result.exitCode).toBe(0);
+    expect(state.messageCalls.length).toBeGreaterThan(0);
+    expect(state.switchCalls[0]?.expectedSnapshotSequence).toBe(17);
+    expect(state.switchCalls[0]?.handoff).toContain("# Thread handoff");
+  });
+
   it("apply refuses an edited handoff without its snapshot", async () => {
     const { harness, state } = setup();
 
@@ -145,6 +162,31 @@ describe("thread-switch CLI", () => {
     expect(result.exitCode).not.toBe(0);
     expect(JSON.parse(result.stdout).error.code).toBe("switch_blocked");
     expect(state.switchCalls).toEqual([]);
+  });
+
+  it("apply lets the server answer a retry after the switch applied", async () => {
+    const { harness, state } = setup();
+    state.check = makeCheck({
+      blockers: [
+        {
+          code: "same_provider_and_model",
+          message: "Thread already uses this provider and model.",
+        },
+      ],
+    });
+    state.switchAlreadyApplied = true;
+
+    const result = await harness.behavior.runCli([
+      "apply",
+      "thr_1",
+      ...TARGET,
+      "--request-id",
+      "req-retry",
+    ]);
+
+    expect(result.exitCode).toBe(0);
+    expect(state.switchCalls[0]?.requestId).toBe("req-retry");
+    expect(result.stdout).toContain("Already switched thr_1");
   });
 
   it("apply names the request id to retry when the switch fails", async () => {
