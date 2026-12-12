@@ -831,6 +831,42 @@ describe("provider switch boundaries", () => {
     });
   });
 
+  it("reports the latest switch with the default execution options", async () => {
+    await withTestHarness(async (harness) => {
+      const fixture = seedFixture(harness);
+      registerResponder(harness, fixture);
+      const threadId = fixture.thread.id;
+      const readDefaults = async () => {
+        const response = await harness.app.request(
+          `/api/v1/threads/${threadId}/default-execution-options`,
+        );
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      await expect(readDefaults()).resolves.toMatchObject({
+        providerId: "codex",
+        providerSwitchSequence: 0,
+      });
+
+      const first = await switchTo(harness, threadId, {
+        providerId: "claude-code",
+        model: "claude-opus-4-8",
+        handoff: "summary",
+        requestId: "switch-defaults-1",
+      });
+      expect(first.status).toBe(200);
+      const { switchSequence } = (await first.json()) as {
+        switchSequence: number;
+      };
+      expect(switchSequence).toBeGreaterThan(0);
+      await expect(readDefaults()).resolves.toMatchObject({
+        model: "claude-opus-4-8",
+        providerId: "claude-code",
+        providerSwitchSequence: switchSequence,
+      });
+    });
+  });
+
   it("hides state that the previous provider reported", async () => {
     await withTestHarness(async (harness) => {
       const fixture = seedFixture(harness);

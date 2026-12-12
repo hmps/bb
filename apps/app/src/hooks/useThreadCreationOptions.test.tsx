@@ -853,26 +853,22 @@ describe("useThreadCreationOptions", () => {
     expect(result.current.serviceTier).toBe("default");
   });
 
-  describe("after the thread's execution identity changes", () => {
+  describe("when the thread's provider switch sequence changes", () => {
     interface ThreadExecutionProps {
       providerId: string;
       model: string;
       reasoningLevel: "low" | "medium" | "high";
       serviceTier?: "fast" | "default";
-      identity: string | null;
+      switchSequence: number | null;
     }
 
     function threadExecution(
       providerId: string,
       model: string,
       reasoningLevel: ThreadExecutionProps["reasoningLevel"],
+      switchSequence: number | null,
     ): ThreadExecutionProps {
-      return {
-        providerId,
-        model,
-        reasoningLevel,
-        identity: `${providerId}\0${model}`,
-      };
+      return { providerId, model, reasoningLevel, switchSequence };
     }
 
     function renderThreadComposer(initialProps: ThreadExecutionProps) {
@@ -903,7 +899,7 @@ describe("useThreadCreationOptions", () => {
           useThreadCreationOptions({
             scope: "component-local",
             resetKey: "thr_switch",
-            executionResetKey: props.identity,
+            providerSwitchSequence: props.switchSequence,
             initialProviderId: props.providerId,
             initialModel: props.model,
             initialReasoningLevel: props.reasoningLevel,
@@ -914,11 +910,37 @@ describe("useThreadCreationOptions", () => {
       );
     }
 
+    it("keeps unsent picks when an ordinary send changes the default model", async () => {
+      const { result, rerender } = renderThreadComposer(
+        threadExecution(GLOBAL_PROVIDER_ID, "global-default", "low", 0),
+      );
+      await waitFor(() =>
+        expect(result.current.selectedModel).toBe("global-default"),
+      );
+      act(() => result.current.setSelectedModel("global-remembered"));
+      act(() => {
+        result.current.setReasoningLevel("high");
+        result.current.setPermissionMode("full");
+      });
+
+      rerender(threadExecution(GLOBAL_PROVIDER_ID, "global-next", "medium", 0));
+
+      expect(result.current.selectedModel).toBe("global-remembered");
+      expect(result.current.reasoningLevel).toBe("high");
+      expect(result.current.permissionMode).toBe("full");
+      expect(result.current.executionInputSources).toMatchObject({
+        model: "explicit",
+        reasoningLevel: "explicit",
+        permissionMode: "explicit",
+      });
+    });
+
     it("uses a same-provider switch target over earlier unsent picks and keeps permission mode", async () => {
       const before = threadExecution(
         GLOBAL_PROVIDER_ID,
         "global-default",
         "low",
+        0,
       );
       const { result, rerender } = renderThreadComposer(before);
       await waitFor(() =>
@@ -934,7 +956,13 @@ describe("useThreadCreationOptions", () => {
       expect(result.current.selectedModel).toBe("global-remembered");
       expect(result.current.reasoningLevel).toBe("high");
 
-      rerender(threadExecution(GLOBAL_PROVIDER_ID, "global-next", "medium"));
+      const switched = threadExecution(
+        GLOBAL_PROVIDER_ID,
+        "global-next",
+        "medium",
+        7,
+      );
+      rerender(switched);
       await waitFor(() =>
         expect(result.current.selectedModel).toBe("global-next"),
       );
@@ -947,16 +975,13 @@ describe("useThreadCreationOptions", () => {
       });
 
       act(() => result.current.setSelectedModel("global-default"));
-      rerender({
-        ...threadExecution(GLOBAL_PROVIDER_ID, "global-next", "medium"),
-        serviceTier: "default",
-      });
+      rerender({ ...switched, serviceTier: "default" });
       expect(result.current.selectedModel).toBe("global-default");
     });
 
-    it("follows a cross-provider switch when the provider and model arrive separately", async () => {
+    it("follows a cross-provider switch once and keeps picks made after it", async () => {
       const { result, rerender } = renderThreadComposer(
-        threadExecution(GLOBAL_PROVIDER_ID, "global-default", "low"),
+        threadExecution(GLOBAL_PROVIDER_ID, "global-default", "low", 0),
       );
       await waitFor(() =>
         expect(result.current.selectedModel).toBe("global-default"),
@@ -964,32 +989,38 @@ describe("useThreadCreationOptions", () => {
       act(() => result.current.setSelectedModel("global-remembered"));
       act(() => result.current.setReasoningLevel("high"));
 
-      rerender(threadExecution(PROJECT_PROVIDER_ID, "global-default", "low"));
-      expect(result.current.selectedProviderId).toBe(PROJECT_PROVIDER_ID);
-      expect(result.current.executionInputSources).toEqual({});
-
-      rerender(
-        threadExecution(PROJECT_PROVIDER_ID, "project-remembered", "high"),
+      const switched = threadExecution(
+        PROJECT_PROVIDER_ID,
+        "project-remembered",
+        "high",
+        7,
       );
+      rerender(switched);
       await waitFor(() => {
         expect(result.current.selectedProviderId).toBe(PROJECT_PROVIDER_ID);
         expect(result.current.selectedModel).toBe("project-remembered");
         expect(result.current.reasoningLevel).toBe("high");
       });
       expect(result.current.executionInputSources).toEqual({});
+
+      act(() => result.current.setReasoningLevel("low"));
+      rerender({ ...switched, model: "project-default" });
+      expect(result.current.reasoningLevel).toBe("low");
+      expect(result.current.executionInputSources).toMatchObject({
+        reasoningLevel: "explicit",
+      });
     });
 
-    it("keeps picks made while the identity was still unknown", async () => {
-      const { result, rerender } = renderThreadComposer({
-        ...threadExecution(GLOBAL_PROVIDER_ID, "global-default", "low"),
-        identity: null,
-      });
+    it("keeps picks made while the switch sequence was still unknown", async () => {
+      const { result, rerender } = renderThreadComposer(
+        threadExecution(GLOBAL_PROVIDER_ID, "global-default", "low", null),
+      );
       await waitFor(() =>
         expect(result.current.selectedModel).toBe("global-default"),
       );
       act(() => result.current.setSelectedModel("global-remembered"));
 
-      rerender(threadExecution(GLOBAL_PROVIDER_ID, "global-default", "low"));
+      rerender(threadExecution(GLOBAL_PROVIDER_ID, "global-default", "low", 0));
       expect(result.current.selectedModel).toBe("global-remembered");
       expect(result.current.executionInputSources).toMatchObject({
         model: "explicit",

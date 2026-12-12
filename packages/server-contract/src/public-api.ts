@@ -67,7 +67,6 @@ import {
   type ProjectExecutionDefaults,
   type ProjectSource,
   type ProjectSourceFolder,
-  type ResolvedThreadExecutionOptions,
   type ThreadEventRow,
   type ThreadQueuedMessage,
   type ThreadStatus,
@@ -429,6 +428,7 @@ import {
   switchThreadProviderRequestSchema,
   type CheckThreadProviderSwitchRequest,
   type CheckThreadProviderSwitchResponse,
+  type ThreadDefaultExecutionOptionsResponse,
   type SwitchThreadProviderRequest,
   type SwitchThreadProviderResponse,
 } from "./api/thread-provider-switch.js";
@@ -2131,7 +2131,7 @@ export const publicApiRoutes = {
       path: "/threads/:id/default-execution-options",
       method: "get",
       request: noRequest<PathId>(),
-      response: jsonResponse<ResolvedThreadExecutionOptions | null>(),
+      response: jsonResponse<ThreadDefaultExecutionOptionsResponse | null>(),
     }),
     storageFiles: defineRoute({
       path: "/threads/:id/thread-storage/files",

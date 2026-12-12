@@ -3,6 +3,7 @@ import {
   THREAD_PROVIDER_SWITCH_HANDOFF_MAX_CHARS,
   permissionModeSchema,
   reasoningLevelSchema,
+  resolvedThreadExecutionOptionsSchema,
 } from "@bb/domain";
 
 const switchThreadProviderTargetSchema = z.object({
@@ -97,4 +98,13 @@ export const switchThreadProviderResponseSchema = z.object({
 });
 export type SwitchThreadProviderResponse = z.infer<
   typeof switchThreadProviderResponseSchema
+>;
+
+export const threadDefaultExecutionOptionsResponseSchema =
+  resolvedThreadExecutionOptionsSchema.extend({
+    providerId: z.string().min(1),
+    providerSwitchSequence: z.number().int().nonnegative(),
+  });
+export type ThreadDefaultExecutionOptionsResponse = z.infer<
+  typeof threadDefaultExecutionOptionsResponseSchema
 >;

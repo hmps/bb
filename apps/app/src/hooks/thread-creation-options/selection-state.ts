@@ -49,7 +49,7 @@ export interface UsePromptModelReasoningOptions {
   environmentHostId?: string;
   scope?: ThreadCreationOptionsScope;
   resetKey?: string | number | null;
-  executionResetKey?: string | null;
+  providerSwitchSequence?: number | null;
   initialProviderId?: string;
   preferReadyProviderWhenUnset?: boolean;
   initialModel?: string;

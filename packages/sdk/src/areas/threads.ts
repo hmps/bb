@@ -5,7 +5,6 @@ import {
   type PendingInteractionResolution,
   type JsonValue,
   type JsonObject,
-  type ResolvedThreadExecutionOptions,
   type ThreadEventRow,
   type ThreadEventType,
   type QueuedMessageWaitHolder,
@@ -24,6 +23,7 @@ import type {
   CheckThreadProviderSwitchResponse,
   SwitchThreadProviderRequest,
   SwitchThreadProviderResponse,
+  ThreadDefaultExecutionOptionsResponse,
   CreateQueuedMessageRequest,
   CreateThreadRequest,
   QueuedMessageListQuery,
@@ -285,7 +285,7 @@ export type ThreadStorageLocationResult = ThreadStorageLocationResponse;
 export type ThreadStoragePathsResult = ThreadStoragePathListResponse;
 export type ThreadChildSummaryResult = ThreadChildSummaryResponse;
 export type ThreadDefaultExecutionOptionsResult =
-  ResolvedThreadExecutionOptions | null;
+  ThreadDefaultExecutionOptionsResponse | null;
 export type ThreadConversationOutlineResult = ThreadConversationOutlineResponse;
 export type ThreadCheckProviderSwitchResult = CheckThreadProviderSwitchResponse;
 export type ThreadSwitchProviderResult = SwitchThreadProviderResponse;

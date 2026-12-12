@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { ResolvedThreadExecutionOptions } from "@bb/domain";
+import type { ThreadDefaultExecutionOptionsResponse } from "@bb/server-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { threadDefaultExecutionOptionsQueryKey } from "./query-keys";
 import {
@@ -24,12 +24,14 @@ vi.mock("@/hooks/useRealtimeSubscription", () => ({
   useThreadTimelineRealtimeSubscription: vi.fn(),
 }));
 
-const RESOLVED: ResolvedThreadExecutionOptions = {
+const RESOLVED: ThreadDefaultExecutionOptionsResponse = {
   model: "gpt-5.6-sol",
   serviceTier: "default",
   reasoningLevel: "xhigh",
   permissionMode: "full",
   source: "client/turn/start",
+  providerId: "codex",
+  providerSwitchSequence: 0,
 };
 
 const pendingForever = () => new Promise<never>(() => {});
@@ -104,7 +106,7 @@ describe("useThreadDefaultExecutionOptions", () => {
   });
 
   it("does not persist a canceled response over newer execution defaults", async () => {
-    let resolveOld!: (value: ResolvedThreadExecutionOptions) => void;
+    let resolveOld!: (value: ThreadDefaultExecutionOptionsResponse) => void;
     vi.mocked(sdk.threads.defaultExecutionOptions)
       .mockImplementationOnce(
         () =>

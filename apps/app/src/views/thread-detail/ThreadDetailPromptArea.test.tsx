@@ -431,6 +431,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   });
   mocks.defaultExecutionOptions = null;
+  mocks.defaultExecutionOptionsIsPlaceholder = false;
   mocks.executionInputSources = {};
   mocks.unknownReasoning = false;
   mocks.pluginComposerHost = null;
@@ -671,6 +672,8 @@ describe("ThreadDetailPromptArea", () => {
       reasoningLevel: "medium",
       serviceTier: "default",
       source: "client/turn/requested",
+      providerId: "codex",
+      providerSwitchSequence: 0,
     };
     mocks.promptDraft.text = "Continue";
     renderPromptArea();
@@ -693,6 +696,8 @@ describe("ThreadDetailPromptArea", () => {
       reasoningLevel: "medium",
       serviceTier: "default",
       source: "client/turn/requested",
+      providerId: "codex",
+      providerSwitchSequence: 0,
     };
     mocks.promptDraft.text = "Keep this follow-up queued";
     renderPromptArea();
@@ -724,6 +729,8 @@ describe("ThreadDetailPromptArea", () => {
       reasoningLevel: "medium",
       serviceTier: "default",
       source: "client/turn/requested",
+      providerId: "codex",
+      providerSwitchSequence: 0,
     };
     mocks.promptDraft.text = "Untouched follow-up draft";
     const onSubmit = vi.fn();
@@ -838,6 +845,8 @@ describe("ThreadDetailPromptArea", () => {
       reasoningLevel: "medium",
       serviceTier: "default",
       source: "client/turn/requested",
+      providerId: "codex",
+      providerSwitchSequence: 0,
     };
     mocks.queuedMessages = [makeQueuedMessage()];
     const hostElement = document.createElement("div");
@@ -981,6 +990,8 @@ describe("ThreadDetailPromptArea", () => {
       reasoningLevel: "medium",
       serviceTier: "default",
       source: "client/turn/requested",
+      providerId: "codex",
+      providerSwitchSequence: 0,
     };
     mocks.promptDraft.text = "Keep this bottom draft";
     mocks.queuedMessages = [makeQueuedMessage()];
@@ -1359,6 +1370,8 @@ describe("ThreadDetailPromptArea", () => {
       reasoningLevel: "medium",
       serviceTier: "default",
       source: "client/turn/requested",
+      providerId: "codex",
+      providerSwitchSequence: 0,
     };
     mocks.queuedMessages = [
       makeQueuedMessage({
@@ -1861,6 +1874,8 @@ describe("ThreadDetailPromptArea", () => {
       reasoningLevel: "medium",
       serviceTier: "default",
       source: "client/turn/requested",
+      providerId: "codex",
+      providerSwitchSequence: 0,
     };
 
     renderPromptArea({
@@ -1922,6 +1937,8 @@ describe("ThreadDetailPromptArea", () => {
       reasoningLevel: "medium",
       serviceTier: "default",
       source: "client/turn/requested",
+      providerId: "codex",
+      providerSwitchSequence: 0,
     };
     mocks.promptDraft.text = "Keep going";
     renderPromptArea({ permissionPolicy: "snapshot" });
@@ -2159,40 +2176,180 @@ describe("ThreadDetailPromptArea", () => {
     );
   });
 
-  it("resets pre-switch picks and drops an open handoff when the thread switches provider", () => {
+  describe("provider switch boundary", () => {
     const execution = {
       permissionMode: "full",
       reasoningLevel: "medium",
       serviceTier: "default",
       source: "client/turn/requested",
     } as const;
-    mocks.defaultExecutionOptions = { ...execution, model: "gpt-5" };
-    mocks.promptDraft.text = "Keep going";
-    const view = renderPromptArea({
-      thread: makeThread({ providerId: "codex" }),
+    const handoffDraft = "Continue from @thread:thr_1\n\nKeep going";
+
+    it("keeps unsent picks, an open handoff and the draft when an ordinary send changes the default model", async () => {
+      mocks.defaultExecutionOptions = {
+        ...execution,
+        model: "gpt-5",
+        providerId: "codex",
+        providerSwitchSequence: 4,
+      };
+      mocks.createThreadMutateAsync.mockResolvedValue({
+        id: "thr_new",
+        projectId: "proj_1",
+      });
+      mocks.promptDraft.text = "Keep going";
+      const view = renderPromptArea();
+      fireEvent.click(screen.getByRole("button", { name: "Switch provider" }));
+      expect(screen.getByTestId("submit-label").textContent).toBe("New thread");
+
+      mocks.defaultExecutionOptions = {
+        ...execution,
+        model: "gpt-5-mini",
+        reasoningLevel: "low",
+        providerId: "codex",
+        providerSwitchSequence: 4,
+      };
+      view.rerender(buildPromptAreaElement());
+
+      expect(mocks.useThreadCreationOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          initialModel: "gpt-5-mini",
+          providerSwitchSequence: 4,
+        }),
+      );
+      expect(screen.getByTestId("submit-label").textContent).toBe("New thread");
+      expect(screen.getByTestId("selected-model").textContent).toBe(
+        "claude-opus-5",
+      );
+      expect(mocks.promptDraft.getCurrent().text).toBe(handoffDraft);
+
+      fireEvent.click(screen.getByRole("button", { name: "Submit composer" }));
+      await waitFor(() =>
+        expect(mocks.createThreadMutateAsync).toHaveBeenCalledWith(
+          expect.objectContaining({
+            model: "claude-opus-5",
+            providerId: "claude-code",
+          }),
+        ),
+      );
+      expect(mocks.sendMessageMutateAsync).not.toHaveBeenCalled();
     });
-    expect(mocks.useThreadCreationOptions).toHaveBeenLastCalledWith(
-      expect.objectContaining({ executionResetKey: "codex\0gpt-5" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Switch provider" }));
-    expect(screen.getByTestId("submit-label").textContent).toBe("New thread");
 
-    mocks.defaultExecutionOptions = { ...execution, model: "claude-opus-5" };
-    view.rerender(
-      buildPromptAreaElement({
-        thread: makeThread({ providerId: "claude-code" }),
-      }),
+    it.each(["defaults first", "thread first"] as const)(
+      "drops an open handoff once when a switch refreshes %s",
+      (order) => {
+        mocks.defaultExecutionOptions = {
+          ...execution,
+          model: "gpt-5",
+          providerId: "codex",
+          providerSwitchSequence: 0,
+        };
+        mocks.promptDraft.text = "Keep going";
+        const view = renderPromptArea({
+          thread: makeThread({ providerId: "codex" }),
+        });
+        expect(mocks.useThreadCreationOptions).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            initialProviderId: "codex",
+            providerSwitchSequence: 0,
+          }),
+        );
+        fireEvent.click(
+          screen.getByRole("button", { name: "Switch provider" }),
+        );
+        expect(screen.getByTestId("submit-label").textContent).toBe(
+          "New thread",
+        );
+
+        const switchedDefaults = {
+          ...execution,
+          model: "claude-opus-5",
+          providerId: "claude-code",
+          providerSwitchSequence: 9,
+        };
+        if (order === "defaults first") {
+          mocks.defaultExecutionOptions = switchedDefaults;
+          view.rerender(
+            buildPromptAreaElement({
+              thread: makeThread({ providerId: "codex" }),
+            }),
+          );
+        } else {
+          view.rerender(
+            buildPromptAreaElement({
+              thread: makeThread({ providerId: "claude-code" }),
+            }),
+          );
+          expect(mocks.useThreadCreationOptions).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              initialModel: "gpt-5",
+              initialProviderId: "codex",
+              providerSwitchSequence: 0,
+            }),
+          );
+          expect(screen.getByTestId("submit-label").textContent).toBe(
+            "New thread",
+          );
+          mocks.defaultExecutionOptions = switchedDefaults;
+        }
+        view.rerender(
+          buildPromptAreaElement({
+            thread: makeThread({ providerId: "claude-code" }),
+          }),
+        );
+
+        expect(mocks.useThreadCreationOptions).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            initialModel: "claude-opus-5",
+            initialProviderId: "claude-code",
+            providerSwitchSequence: 9,
+          }),
+        );
+        expect(screen.getByTestId("submit-label").textContent).toBe("");
+        expect(mocks.promptDraft.getCurrent().text).toBe("Keep going");
+      },
     );
 
-    expect(mocks.useThreadCreationOptions).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        executionResetKey: "claude-code\0claude-opus-5",
-        initialModel: "claude-opus-5",
-        initialProviderId: "claude-code",
-      }),
-    );
-    expect(screen.getByTestId("submit-label").textContent).toBe("");
-    expect(mocks.promptDraft.getCurrent().text).toBe("Keep going");
+    it("does not take cached placeholder defaults as the switch boundary", () => {
+      mocks.defaultExecutionOptions = {
+        ...execution,
+        model: "gpt-5",
+        providerId: "codex",
+        providerSwitchSequence: 3,
+      };
+      mocks.defaultExecutionOptionsIsPlaceholder = true;
+      mocks.promptDraft.text = "Keep going";
+      const view = renderPromptArea();
+      expect(mocks.useThreadCreationOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          initialModel: "gpt-5",
+          providerSwitchSequence: null,
+        }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Switch provider" }));
+
+      mocks.defaultExecutionOptions = {
+        ...execution,
+        model: "gpt-5",
+        providerId: "codex",
+        providerSwitchSequence: 5,
+      };
+      mocks.defaultExecutionOptionsIsPlaceholder = false;
+      view.rerender(buildPromptAreaElement());
+      expect(mocks.useThreadCreationOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ providerSwitchSequence: 5 }),
+      );
+      expect(screen.getByTestId("submit-label").textContent).toBe("New thread");
+
+      mocks.defaultExecutionOptions = {
+        ...execution,
+        model: "gpt-5.5",
+        providerId: "codex",
+        providerSwitchSequence: 6,
+      };
+      view.rerender(buildPromptAreaElement());
+      expect(screen.getByTestId("submit-label").textContent).toBe("");
+      expect(mocks.promptDraft.getCurrent().text).toBe("Keep going");
+    });
   });
 
   it.each(["Switch provider", "Complete handoff flow"])(
@@ -2242,6 +2399,8 @@ describe("ThreadDetailPromptArea", () => {
       reasoningLevel: "medium",
       serviceTier: "default",
       source: "client/turn/requested",
+      providerId: "codex",
+      providerSwitchSequence: 0,
     };
     mocks.createThreadMutateAsync.mockResolvedValue({
       id: "thr_new",
