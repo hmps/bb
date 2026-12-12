@@ -2083,6 +2083,37 @@ Docs: `backend-sdk.md`.
 3. **Actions.** Confirm `archive` and `delete` are the only cascading
    actions worth previewing.
 
+## `bb.sdk.threads.experimental_checkProviderSwitch` / `experimental_switchProvider`
+
+`POST /threads/:id/provider-switch/check` with `{ providerId, model,
+reasoningLevel? }` returns `{ snapshotSequence, contextBoundarySequence,
+source, destination, blockers, handoffMaxChars }` and changes nothing.
+`POST /threads/:id/provider-switch` with the same target plus `{ requestId,
+expectedSnapshotSequence, handoff }` moves an idle or failed thread to the
+destination in one guarded operation. The thread keeps its id, workspace,
+history and permission mode. A completed `provider_switch` operation event
+bounds the provider session, the failed turn, deferred first-turn context,
+session options, provider commands, extension states, context usage and model
+fallback, so the next turn starts a fresh session. That turn receives the
+wrapped `handoff` once as agent-only input; a later context clear drops it. A
+moved snapshot returns 409 `stale_snapshot`; a blocker returns 409 with its
+code and every blocker in `details.blockers`. The same `requestId` returns the
+applied switch with `alreadyApplied: true`. First caller: the bundled
+thread-switch plugin (`plugins/thread-switch`).
+
+Docs: `backend-sdk.md`.
+
+**Audit before stabilizing.**
+
+1. **Shape.** Confirm the request and response fields, and whether `source`
+   and `destination` need service tier.
+2. **Blocker codes.** Settle the closed set of blocker codes and whether the
+   apply route should return all blockers in the body instead of `details`.
+3. **Idempotency.** `requestId` matches only the latest switch. Decide
+   whether an older `requestId` must also replay.
+4. **Handoff.** Decide whether the server should own handoff size limits per
+   destination model instead of one fixed `handoffMaxChars`.
+
 ## `bb.sdk.threads.experimental_export` / `experimental_import`
 
 A thread file (`application/zstd`) is zstd-compressed JSONL. The first line is

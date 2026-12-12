@@ -546,6 +546,8 @@ export function ThreadDetailPromptArea({
   });
   const isDefaultExecutionOptionsLoading =
     defaultExecutionOptionsState === "loading";
+  const providerSwitchSequence =
+    verifiedDefaultExecutionOptions?.providerSwitchSequence ?? null;
   const queuedMessagesQuery = useThreadQueuedMessages(thread.id, {
     enabled: true,
   });
@@ -744,7 +746,23 @@ export function ThreadDetailPromptArea({
     serviceTier: ServiceTier | undefined;
     permissionMode: PermissionMode;
     overriddenFallbackIdentity: string | null;
+    providerSwitchSequence: number | null;
   } | null>(null);
+  if (
+    handoffSourceSelection?.threadId === thread.id &&
+    providerSwitchSequence !== null
+  ) {
+    if (handoffSourceSelection.providerSwitchSequence === null) {
+      setHandoffSourceSelection({
+        ...handoffSourceSelection,
+        providerSwitchSequence,
+      });
+    } else if (
+      providerSwitchSequence > handoffSourceSelection.providerSwitchSequence
+    ) {
+      setHandoffSourceSelection(null);
+    }
+  }
   const isHandoffSelection = handoffSourceSelection?.threadId === thread.id;
   const sessionOptionChoices = useThreadSessionOptionChoices({
     threadId: thread.id,
@@ -811,8 +829,9 @@ export function ThreadDetailPromptArea({
     environmentHostId,
     scope: "component-local",
     resetKey: thread.id,
+    providerSwitchSequence,
     sessionOptionSelections: liveSessionOptionSelections,
-    initialProviderId: thread.providerId,
+    initialProviderId: defaultExecutionOptions?.providerId ?? thread.providerId,
     initialModel:
       modelFallback?.fallbackModel ?? defaultExecutionOptions?.model,
     initialServiceTier: defaultExecutionOptions?.serviceTier,
@@ -895,6 +914,7 @@ export function ThreadDetailPromptArea({
               serviceTier,
               permissionMode,
               overriddenFallbackIdentity,
+              providerSwitchSequence,
             },
       );
       const currentDraft = promptDraft.getCurrent();
@@ -912,6 +932,7 @@ export function ThreadDetailPromptArea({
       overriddenFallbackIdentity,
       permissionMode,
       promptDraft,
+      providerSwitchSequence,
       reasoningLevel,
       serviceTier,
       thread.id,

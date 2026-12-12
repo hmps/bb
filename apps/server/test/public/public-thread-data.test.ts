@@ -2420,6 +2420,8 @@ describe("public thread data routes", () => {
         permissionMode: "full",
         serviceTier: "fast",
         source: "client/turn/requested",
+        providerId: thread.providerId,
+        providerSwitchSequence: 0,
       });
     });
   });
@@ -2544,6 +2546,8 @@ describe("public thread data routes", () => {
         permissionMode: "accept-edits",
         serviceTier: "fast",
         source: "client/turn/requested",
+        providerId: thread.providerId,
+        providerSwitchSequence: 0,
       });
     });
   });
@@ -2597,6 +2601,8 @@ describe("public thread data routes", () => {
         permissionMode: "full",
         serviceTier: "default",
         source: "client/turn/requested",
+        providerId: thread.providerId,
+        providerSwitchSequence: 0,
       });
     });
   });

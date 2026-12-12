@@ -15,6 +15,7 @@ import {
 } from "@bb/domain";
 import { ApiError } from "../../errors.js";
 import type { AppDeps } from "../../types.js";
+import { readProviderSwitchBoundary } from "./provider-switch-handoff.js";
 import { decodeStoredEventRowCached } from "./stored-event-decode-cache.js";
 import { appendThreadEvent } from "./thread-events.js";
 
@@ -37,10 +38,15 @@ function readLatestThreadState(
     | typeof THREAD_SESSION_OPTIONS_STATE_KIND
     | typeof THREAD_SESSION_OPTION_SELECTIONS_STATE_KIND,
 ): ThreadStateSnapshot | null {
+  // Options reported before a provider switch belong to the old provider.
+  const switchBoundary = readProviderSwitchBoundary(db, { threadId });
   for (const row of listLatestThreadStateEventRowsByThreadIds(db, {
     threadIds: [threadId],
     kind,
   })) {
+    if (row.sequence <= switchBoundary) {
+      continue;
+    }
     const event = decodeStoredEventRowCached(db, row);
     if (event.type === "thread/extensionState/updated" && event.kind === kind) {
       return {

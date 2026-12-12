@@ -1,6 +1,6 @@
 # bb SDK: threads
 
-53 methods of `threads`: threads: read, start, send to, stop, organise.
+55 methods of `threads`: threads: read, start, send to, stop, organise.
 Call one from a script with `await tools.bb({ method, args })`. Never pass `signal`.
 Generated from the SDK's types by `scripts/generate-sdk-catalog.mjs`; do not edit.
 
@@ -144,7 +144,7 @@ Returns: `{ total: number; groups?: { key: string | null; count: number; }[] | u
 }
 ```
 
-Returns: `{ model: string; serviceTier: string; reasoningLevel: string; permissionMode: "accept-edits" | "auto" | "full"; source: "client/thread/start" | "client/turn/requested" | "client/turn/start"; seq?: number | undefined; } | null`
+Returns: `{ model: string; serviceTier: string; reasoningLevel: string; permissionMode: "accept-edits" | "auto" | "full"; source: "client/thread/start" | "client/turn/requested" | "client/turn/start"; providerId: string; providerSwitchSequence: number; seq?: number | undefined; } | null`
 
 ## threads.delete
 
@@ -211,6 +211,23 @@ Returns: `{ ok: true; progress: "complete" | "in-progress"; }`
 Deeper fields are named only. The whole shape: `references/full/threads.editMessage.md`.
 
 Returns: `{ ok: true; operationId: string; requestSequence: number; }`
+
+## threads.experimental_checkProviderSwitch
+
+Checks a switch of the thread to another provider and model: returns the conversation snapshot to prepare a handoff against, the latest context clear boundary, the resolved destination, and any blockers. Experimental: see docs/api_to_audit.md.
+
+`args`:
+
+```ts
+{
+  model: string;
+  providerId: string;
+  reasoningLevel?: string;
+  threadId: string;
+}
+```
+
+Returns: `{ snapshotSequence: number; contextBoundarySequence: number; source: { providerId: string; model: string | null; available: boolean; }; destination: { providerId: string; model: string; reasoningLevel: string | null; permissionMode: "accept-edits" | "auto" | "full" | null; }; blockers: { code: "pro…`
 
 ## threads.experimental_export
 
@@ -331,6 +348,26 @@ Generate a new title from the thread's first task message, its latest user messa
 ```
 
 Returns: `{ id: string; projectId: string; environmentId: string | null; providerId: string; title: string | null; titleFallback: string | null; sectionId: string | null; status: "error" | "pending" | "active" | "idle" | "starting" | "stopping"; parentThreadId: string | null; lifecycleOwnerThreadId: string |…`
+
+## threads.experimental_switchProvider
+
+Switches an idle or failed thread to another provider and model. The thread keeps its id, workspace, history and permission mode; the next turn starts a fresh provider session that receives `handoff` once. Retrying with the same `requestId` returns the applied switch. Experimental: see docs/api_to_audit.md.
+
+`args`:
+
+```ts
+{
+  expectedSnapshotSequence: number;
+  handoff: string;
+  model: string;
+  providerId: string;
+  reasoningLevel?: string;
+  requestId: string;
+  threadId: string;
+}
+```
+
+Returns: `{ operationId: string; switchSequence: number; fromProviderId: string; fromModel: string | null; toProviderId: string; toModel: string; reasoningLevel: string | null; alreadyApplied: boolean; }`
 
 ## threads.fork
 

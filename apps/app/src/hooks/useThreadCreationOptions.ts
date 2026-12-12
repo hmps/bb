@@ -202,6 +202,24 @@ type InitialReadyProviderResolution =
 
 const NO_PROMPT_MODEL_REASONING_OPTIONS: UsePromptModelReasoningOptions = {};
 
+const EXECUTION_IDENTITY_FIELDS: readonly ThreadPromptField[] = [
+  "selectedProviderId",
+  "selectedModel",
+  "serviceTier",
+  "reasoningLevel",
+];
+
+function withoutExecutionIdentityFields(
+  current: ReadonlySet<ThreadPromptField>,
+): ReadonlySet<ThreadPromptField> {
+  if (!EXECUTION_IDENTITY_FIELDS.some((field) => current.has(field))) {
+    return current;
+  }
+  return new Set(
+    [...current].filter((field) => !EXECUTION_IDENTITY_FIELDS.includes(field)),
+  );
+}
+
 function addTouchedThreadFields(
   current: ReadonlySet<ThreadPromptField>,
   fields: readonly ThreadPromptField[],
@@ -247,6 +265,7 @@ export function useThreadCreationOptions(
     enabled = true,
     environmentId,
     environmentHostId,
+    providerSwitchSequence = null,
     initialEnvironmentSelectionValue,
     initialModel,
     initialProviderId,
@@ -298,6 +317,10 @@ export function useThreadCreationOptions(
     ReadonlySet<ThreadPromptField>
   >(() => new Set());
   const [threadResetKey, setThreadResetKey] = useState(resetKey);
+  const [providerSwitch, setProviderSwitch] = useState({
+    sequence: providerSwitchSequence,
+    generation: 0,
+  });
   const usesLocalThreadSelections = scope !== "new-thread";
   const usesStoredCreateSelections = scope === "new-thread";
   const nextThreadSelections = useMemo(
@@ -324,10 +347,39 @@ export function useThreadCreationOptions(
   if (usesLocalThreadSelections) {
     if (threadResetKey !== resetKey) {
       setThreadResetKey(resetKey);
+      setProviderSwitch((current) => ({
+        ...current,
+        sequence: providerSwitchSequence,
+      }));
       setTouchedThreadFields(new Set());
       setLocalProvidersUsingDefaults(new Set());
       setThreadSelections(nextThreadSelections);
       setSyncedNextThreadSelections(nextThreadSelections);
+    } else if (
+      providerSwitchSequence !== null &&
+      (providerSwitch.sequence === null ||
+        providerSwitchSequence > providerSwitch.sequence)
+    ) {
+      const resets = providerSwitch.sequence !== null;
+      const touchedFields = resets
+        ? withoutExecutionIdentityFields(touchedThreadFields)
+        : touchedThreadFields;
+      setProviderSwitch({
+        sequence: providerSwitchSequence,
+        generation: providerSwitch.generation + (resets ? 1 : 0),
+      });
+      if (resets) {
+        setTouchedThreadFields(touchedFields);
+        setLocalProvidersUsingDefaults(new Set());
+      }
+      setSyncedNextThreadSelections(nextThreadSelections);
+      setThreadSelections((currentSelections) =>
+        syncUntouchedThreadPromptSelections({
+          currentSelections,
+          nextSelections: nextThreadSelections,
+          touchedFields,
+        }),
+      );
     } else if (syncedNextThreadSelections !== nextThreadSelections) {
       setSyncedNextThreadSelections(nextThreadSelections);
       setThreadSelections((currentSelections) =>
@@ -871,13 +923,23 @@ export function useThreadCreationOptions(
   );
 
   const localProviderMemoryResetKeyRef = useRef(resetKey);
+  const localProviderMemorySwitchGenerationRef = useRef(
+    providerSwitch.generation,
+  );
   useLayoutEffect(() => {
     if (!usesLocalThreadSelections) return;
-    if (localProviderMemoryResetKeyRef.current === resetKey) return;
+    if (
+      localProviderMemoryResetKeyRef.current === resetKey &&
+      localProviderMemorySwitchGenerationRef.current ===
+        providerSwitch.generation
+    ) {
+      return;
+    }
     localProviderMemoryResetKeyRef.current = resetKey;
+    localProviderMemorySwitchGenerationRef.current = providerSwitch.generation;
     localProviderSelectionsRef.current = new Map();
     localProviderServiceTiersRef.current = new Map();
-  }, [resetKey, usesLocalThreadSelections]);
+  }, [providerSwitch.generation, resetKey, usesLocalThreadSelections]);
 
   const setSelectedProviderId = useCallback(
     (value: string) => {

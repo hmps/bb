@@ -33,6 +33,7 @@ import type {
 } from "@bb/server-contract";
 import type { AppDeps } from "../../types.js";
 import { resolveProviderPlanCommand } from "../providers/provider-plan-command.js";
+import { readProviderSwitchBoundary } from "./provider-switch-handoff.js";
 import {
   isCompactionOfferEnabled,
   withCompactionOffer,
@@ -131,11 +132,13 @@ export function readThreadContextWindowUsage(
     threadId: string;
   },
 ): ThreadContextWindowUsage | null {
-  const sequenceStart =
+  const sequenceStart = Math.max(
     getLatestCompletedThreadContextClearSequence(db, {
       atOrBeforeSequence: args.atOrBeforeSequence,
       threadId: args.threadId,
-    }) ?? 0;
+    }) ?? 0,
+    readProviderSwitchBoundary(db, args),
+  );
   const usage = extractThreadContextWindowUsage(
     decodeRows(
       db,
@@ -168,7 +171,15 @@ export function readThreadHeadState(
         ? rows
         : rows.filter((row) => row.sequence <= atOrBeforeSequence),
     );
-  const stateEvents = decodeVisible(
+  // Provider-reported state from before a provider switch belongs to the
+  // previous provider's session.
+  const switchBoundary = readProviderSwitchBoundary(db, {
+    threadId: thread.id,
+    atOrBeforeSequence,
+  });
+  const decodeCurrentProvider = (rows: readonly StoredEventRow[]) =>
+    decodeVisible(rows.filter((row) => row.sequence > switchBoundary));
+  const stateEvents = decodeCurrentProvider(
     listLatestStateRows(db, thread.id, options.extensionStateKinds),
   );
   const todoEvents = decodeVisible(
@@ -177,7 +188,7 @@ export function readThreadHeadState(
   const fallbackRow = getLatestModelFallbackRowSinceTurnRequest(db, {
     threadId: thread.id,
   });
-  const fallbackEvents = decodeVisible(
+  const fallbackEvents = decodeCurrentProvider(
     fallbackRow === null ? [] : [fallbackRow],
   );
   const openTurnEvents =

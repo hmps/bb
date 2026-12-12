@@ -60,6 +60,7 @@ import {
   listThreadEventRows,
 } from "../../services/threads/thread-data.js";
 import { listThreadPromptHistory } from "../../services/prompt-history.js";
+import { readProviderSwitchBoundary } from "../../services/threads/provider-switch-handoff.js";
 import { tryResolveExistingThreadExecutionPlan } from "../../services/threads/thread-execution-plan.js";
 import {
   parseBoundedPositiveOptionalInteger,
@@ -456,15 +457,23 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
 
   get(routes.defaultExecutionOptions, async (context) => {
     const threadId = context.req.param("id");
-    requirePublicThread(deps.db, threadId);
+    const thread = requirePublicThread(deps.db, threadId);
+    const providerSwitchSequence = readProviderSwitchBoundary(deps.db, {
+      threadId,
+    });
+    const plan = await tryResolveExistingThreadExecutionPlan(deps, {
+      executionSource: "client/turn/requested",
+      input: {},
+      threadId,
+    });
     return context.json(
-      (
-        await tryResolveExistingThreadExecutionPlan(deps, {
-          executionSource: "client/turn/requested",
-          input: {},
-          threadId,
-        })
-      )?.resolvedExecution ?? null,
+      plan === null
+        ? null
+        : {
+            ...plan.resolvedExecution,
+            providerId: thread.providerId,
+            providerSwitchSequence,
+          },
     );
   });
 
