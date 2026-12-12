@@ -56,6 +56,8 @@ function mountSwitch(
             }),
           defaultExecutionOptions: async () => ({
             model: "gpt-5",
+            providerId: "codex",
+            providerSwitchSequence: 0,
             reasoningLevel: "medium",
             serviceTier: "default",
             permissionMode: "auto",
