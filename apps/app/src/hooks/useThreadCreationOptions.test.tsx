@@ -853,6 +853,150 @@ describe("useThreadCreationOptions", () => {
     expect(result.current.serviceTier).toBe("default");
   });
 
+  describe("after the thread's execution identity changes", () => {
+    interface ThreadExecutionProps {
+      providerId: string;
+      model: string;
+      reasoningLevel: "low" | "medium" | "high";
+      serviceTier?: "fast" | "default";
+      identity: string | null;
+    }
+
+    function threadExecution(
+      providerId: string,
+      model: string,
+      reasoningLevel: ThreadExecutionProps["reasoningLevel"],
+    ): ThreadExecutionProps {
+      return {
+        providerId,
+        model,
+        reasoningLevel,
+        identity: `${providerId}\0${model}`,
+      };
+    }
+
+    function renderThreadComposer(initialProps: ThreadExecutionProps) {
+      vi.mocked(sdk.system.executionOptions).mockImplementation(
+        async (args) => {
+          const response = providerExecutionOptionsResponse(args?.providerId);
+          const remembered = response.models[1];
+          if (remembered === undefined) {
+            throw new Error("fixture has no second model");
+          }
+          return {
+            ...response,
+            models: [
+              ...response.models,
+              {
+                ...remembered,
+                id: "global-next",
+                model: "global-next",
+                displayName: "global next",
+              },
+            ],
+          };
+        },
+      );
+      const { wrapper } = createQueryClientTestHarness();
+      return renderHook(
+        (props: ThreadExecutionProps) =>
+          useThreadCreationOptions({
+            scope: "component-local",
+            resetKey: "thr_switch",
+            executionResetKey: props.identity,
+            initialProviderId: props.providerId,
+            initialModel: props.model,
+            initialReasoningLevel: props.reasoningLevel,
+            initialServiceTier: props.serviceTier,
+            initialPermissionMode: "auto",
+          }),
+        { wrapper, initialProps },
+      );
+    }
+
+    it("uses a same-provider switch target over earlier unsent picks and keeps permission mode", async () => {
+      const before = threadExecution(
+        GLOBAL_PROVIDER_ID,
+        "global-default",
+        "low",
+      );
+      const { result, rerender } = renderThreadComposer(before);
+      await waitFor(() =>
+        expect(result.current.selectedModel).toBe("global-default"),
+      );
+      act(() => result.current.setSelectedModel("global-remembered"));
+      act(() => {
+        result.current.setReasoningLevel("high");
+        result.current.setPermissionMode("full");
+      });
+
+      rerender({ ...before, serviceTier: "default" });
+      expect(result.current.selectedModel).toBe("global-remembered");
+      expect(result.current.reasoningLevel).toBe("high");
+
+      rerender(threadExecution(GLOBAL_PROVIDER_ID, "global-next", "medium"));
+      await waitFor(() =>
+        expect(result.current.selectedModel).toBe("global-next"),
+      );
+      expect(result.current.reasoningLevel).toBe("medium");
+      expect(result.current.permissionMode).toBe("full");
+      expect(result.current.executionInputSources).toMatchObject({
+        model: "explicit",
+        reasoningLevel: "explicit",
+        permissionMode: "explicit",
+      });
+
+      act(() => result.current.setSelectedModel("global-default"));
+      rerender({
+        ...threadExecution(GLOBAL_PROVIDER_ID, "global-next", "medium"),
+        serviceTier: "default",
+      });
+      expect(result.current.selectedModel).toBe("global-default");
+    });
+
+    it("follows a cross-provider switch when the provider and model arrive separately", async () => {
+      const { result, rerender } = renderThreadComposer(
+        threadExecution(GLOBAL_PROVIDER_ID, "global-default", "low"),
+      );
+      await waitFor(() =>
+        expect(result.current.selectedModel).toBe("global-default"),
+      );
+      act(() => result.current.setSelectedModel("global-remembered"));
+      act(() => result.current.setReasoningLevel("high"));
+
+      rerender(threadExecution(PROJECT_PROVIDER_ID, "global-default", "low"));
+      expect(result.current.selectedProviderId).toBe(PROJECT_PROVIDER_ID);
+      expect(result.current.executionInputSources).toEqual({});
+
+      rerender(
+        threadExecution(PROJECT_PROVIDER_ID, "project-remembered", "high"),
+      );
+      await waitFor(() => {
+        expect(result.current.selectedProviderId).toBe(PROJECT_PROVIDER_ID);
+        expect(result.current.selectedModel).toBe("project-remembered");
+        expect(result.current.reasoningLevel).toBe("high");
+      });
+      expect(result.current.executionInputSources).toEqual({});
+    });
+
+    it("keeps picks made while the identity was still unknown", async () => {
+      const { result, rerender } = renderThreadComposer({
+        ...threadExecution(GLOBAL_PROVIDER_ID, "global-default", "low"),
+        identity: null,
+      });
+      await waitFor(() =>
+        expect(result.current.selectedModel).toBe("global-default"),
+      );
+      act(() => result.current.setSelectedModel("global-remembered"));
+
+      rerender(threadExecution(GLOBAL_PROVIDER_ID, "global-default", "low"));
+      expect(result.current.selectedModel).toBe("global-remembered");
+      expect(result.current.executionInputSources).toMatchObject({
+        model: "explicit",
+      });
+    });
+  });
+
   it("remembers the new-thread service tier per provider", async () => {
     window.localStorage.setItem("bb.promptbox.provider", GLOBAL_PROVIDER_ID);
     vi.mocked(sdk.system.executionOptions).mockImplementation(async (args) =>

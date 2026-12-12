@@ -2159,6 +2159,42 @@ describe("ThreadDetailPromptArea", () => {
     );
   });
 
+  it("resets pre-switch picks and drops an open handoff when the thread switches provider", () => {
+    const execution = {
+      permissionMode: "full",
+      reasoningLevel: "medium",
+      serviceTier: "default",
+      source: "client/turn/requested",
+    } as const;
+    mocks.defaultExecutionOptions = { ...execution, model: "gpt-5" };
+    mocks.promptDraft.text = "Keep going";
+    const view = renderPromptArea({
+      thread: makeThread({ providerId: "codex" }),
+    });
+    expect(mocks.useThreadCreationOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ executionResetKey: "codex\0gpt-5" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Switch provider" }));
+    expect(screen.getByTestId("submit-label").textContent).toBe("New thread");
+
+    mocks.defaultExecutionOptions = { ...execution, model: "claude-opus-5" };
+    view.rerender(
+      buildPromptAreaElement({
+        thread: makeThread({ providerId: "claude-code" }),
+      }),
+    );
+
+    expect(mocks.useThreadCreationOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        executionResetKey: "claude-code\0claude-opus-5",
+        initialModel: "claude-opus-5",
+        initialProviderId: "claude-code",
+      }),
+    );
+    expect(screen.getByTestId("submit-label").textContent).toBe("");
+    expect(mocks.promptDraft.getCurrent().text).toBe("Keep going");
+  });
+
   it.each(["Switch provider", "Complete handoff flow"])(
     "%s prepares a handoff and restores the draft on return",
     (entryAction) => {

@@ -546,6 +546,10 @@ export function ThreadDetailPromptArea({
   });
   const isDefaultExecutionOptionsLoading =
     defaultExecutionOptionsState === "loading";
+  const executionIdentity =
+    defaultExecutionOptions == null
+      ? null
+      : `${thread.providerId}\0${defaultExecutionOptions.model}`;
   const queuedMessagesQuery = useThreadQueuedMessages(thread.id, {
     enabled: true,
   });
@@ -744,7 +748,16 @@ export function ThreadDetailPromptArea({
     serviceTier: ServiceTier | undefined;
     permissionMode: PermissionMode;
     overriddenFallbackIdentity: string | null;
+    executionIdentity: string | null;
   } | null>(null);
+  if (
+    handoffSourceSelection?.threadId === thread.id &&
+    handoffSourceSelection.executionIdentity !== null &&
+    executionIdentity !== null &&
+    handoffSourceSelection.executionIdentity !== executionIdentity
+  ) {
+    setHandoffSourceSelection(null);
+  }
   const isHandoffSelection = handoffSourceSelection?.threadId === thread.id;
   const sessionOptionChoices = useThreadSessionOptionChoices({
     threadId: thread.id,
@@ -811,6 +824,7 @@ export function ThreadDetailPromptArea({
     environmentHostId,
     scope: "component-local",
     resetKey: thread.id,
+    executionResetKey: executionIdentity,
     sessionOptionSelections: liveSessionOptionSelections,
     initialProviderId: thread.providerId,
     initialModel:
@@ -895,6 +909,7 @@ export function ThreadDetailPromptArea({
               serviceTier,
               permissionMode,
               overriddenFallbackIdentity,
+              executionIdentity,
             },
       );
       const currentDraft = promptDraft.getCurrent();
@@ -908,6 +923,7 @@ export function ThreadDetailPromptArea({
     },
     [
       effectiveSelectedModel,
+      executionIdentity,
       handoffSeed,
       overriddenFallbackIdentity,
       permissionMode,
