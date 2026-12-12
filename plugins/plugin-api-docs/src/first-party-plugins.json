@@ -70,6 +70,11 @@
     "icon": "ListTodo"
   },
   {
+    "id": "bb--thread-switch",
+    "name": "Thread switch",
+    "icon": "ArrowReloadHorizontal"
+  },
+  {
     "id": "bb--git",
     "name": "Git",
     "icon": "GitBranch"

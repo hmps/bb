@@ -36,6 +36,7 @@ import type {
   HostDaemonCommandResult,
 } from "@bb/host-daemon-contract";
 import type { LoggedPendingInteractionWorkSessionDeps } from "../../types.js";
+import { requireAfterLatestProviderSwitch } from "./provider-switch-handoff.js";
 import { ApiError } from "../../errors.js";
 import {
   appendThreadEventInTransaction,
@@ -233,6 +234,13 @@ function resolveEditableTurnCandidate(
   }
   const precedingTurn = findLastRootStoredTurnStarted(db, {
     atOrBeforeSequence: requestRow.sequence - 1,
+    threadId: thread.id,
+  });
+  // An edit rewinds to the preceding turn's session, so that turn must belong
+  // to the current provider's session, not one from before a provider switch.
+  requireAfterLatestProviderSwitch(db, {
+    action: "edit",
+    sequence: precedingTurn?.sequence ?? requestRow.sequence,
     threadId: thread.id,
   });
   const precedingTurnId = precedingTurn?.turnId ?? null;

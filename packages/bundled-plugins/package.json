@@ -29,6 +29,7 @@
     "bb-plugin-github": "workspace:*",
     "bb-plugin-bb--github-star": "workspace:*",
     "bb-plugin-bb--decisions": "workspace:*",
+    "bb-plugin-bb--thread-switch": "workspace:*",
     "bb-plugin-bb--server-switcher": "workspace:*",
     "bb-plugin-bb--git": "workspace:*",
     "bb-plugin-bb--github-pr-status": "workspace:*",

@@ -3,12 +3,12 @@ import type {
   PendingInteraction,
   PermissionMode,
   PromptTextMention,
-  ResolvedThreadExecutionOptions,
   ThreadQueuedMessage,
   ThreadTimelineActivePromptMode,
 } from "@bb/domain";
 import type {
   ExistingThreadExecutionInputSources,
+  ThreadDefaultExecutionOptionsResponse,
   TimelineWorkflowWorkRow,
 } from "@bb/server-contract";
 import type { ReactNode } from "react";
@@ -24,7 +24,8 @@ export const promptAreaMocks = {
   unknownReasoning: false,
   cancelThreadPlanMutateAsync: vi.fn(),
   createThreadMutateAsync: vi.fn(),
-  defaultExecutionOptions: null as ResolvedThreadExecutionOptions | null,
+  defaultExecutionOptions: null as ThreadDefaultExecutionOptionsResponse | null,
+  defaultExecutionOptionsIsPlaceholder: false,
   executionInputSources: {} as ExistingThreadExecutionInputSources,
   deleteQueuedMessageMutateAsync: vi.fn(),
   navigate: vi.fn(),
@@ -754,6 +755,7 @@ vi.mock("@/hooks/queries/thread-default-execution-options-query", () => ({
     return {
       data: promptAreaMocks.defaultExecutionOptions,
       isError: false,
+      isPlaceholderData: promptAreaMocks.defaultExecutionOptionsIsPlaceholder,
     };
   },
 }));

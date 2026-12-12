@@ -178,6 +178,11 @@ export const BUILTIN_PLUGINS = [
     defaultEnabled: true,
   },
   {
+    name: "thread-switch",
+    pluginId: "bb--thread-switch",
+    defaultEnabled: true,
+  },
+  {
     name: "github-pr-status",
     pluginId: "bb--github-pr-status",
     defaultEnabled: true,

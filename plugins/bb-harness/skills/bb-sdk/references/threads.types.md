@@ -54,6 +54,17 @@
 }
 ```
 
+### ThreadCheckProviderSwitchArgs
+
+```ts
+{
+  model: string;
+  providerId: string;
+  reasoningLevel?: string;
+  threadId: string;
+}
+```
+
 ### ThreadConversationOutlineArgs
 
 ```ts
@@ -689,6 +700,20 @@
   includeFiles: boolean | "false" | "true";
   limit?: string | number;
   query?: string;
+  threadId: string;
+}
+```
+
+### ThreadSwitchProviderArgs
+
+```ts
+{
+  expectedSnapshotSequence: number;
+  handoff: string;
+  model: string;
+  providerId: string;
+  reasoningLevel?: string;
+  requestId: string;
   threadId: string;
 }
 ```

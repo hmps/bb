@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ResolvedThreadExecutionOptions } from "@bb/domain";
+import type { ThreadDefaultExecutionOptionsResponse } from "@bb/server-contract";
 import { sdk } from "@/lib/sdk";
 import {
   readCachedThreadExecutionOptions,
@@ -25,7 +25,7 @@ interface ThreadDefaultExecutionOptionsQueryOptions {
 async function fetchThreadDefaultExecutionOptions(
   threadId: string,
   signal?: AbortSignal,
-): Promise<ResolvedThreadExecutionOptions | null> {
+): Promise<ThreadDefaultExecutionOptionsResponse | null> {
   const options = await sdk.threads.defaultExecutionOptions({
     threadId,
     signal,
@@ -46,7 +46,7 @@ export function useThreadDefaultExecutionOptions(
   const enabled = (options?.enabled ?? true) && Boolean(id);
   useThreadDetailRealtimeSubscription(id, { enabled });
 
-  return useQuery<ResolvedThreadExecutionOptions | null>({
+  return useQuery<ThreadDefaultExecutionOptionsResponse | null>({
     queryKey: threadDefaultExecutionOptionsQueryKey(id),
     queryFn: ({ signal }) =>
       fetchThreadDefaultExecutionOptions(

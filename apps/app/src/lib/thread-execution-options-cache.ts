@@ -1,10 +1,10 @@
-import { resolvedThreadExecutionOptionsSchema } from "@bb/domain";
+import { threadDefaultExecutionOptionsResponseSchema } from "@bb/server-contract";
 import { createLastKnownCache } from "@/lib/last-known-cache";
 
 const threadExecutionOptionsCache = createLastKnownCache({
   prefix: "bb.thread-execution-options",
-  version: "1",
-  schema: resolvedThreadExecutionOptionsSchema,
+  version: "2",
+  schema: threadDefaultExecutionOptionsResponseSchema,
 });
 
 export function threadExecutionOptionsCacheKey(threadId: string): string {

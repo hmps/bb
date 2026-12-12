@@ -16,6 +16,7 @@ import {
 import type { Thread, ThreadEvent, ThreadEventType } from "@bb/domain";
 import type { AppDeps } from "../../types.js";
 import { ApiError } from "../../errors.js";
+import { isAtOrBeforeLatestProviderSwitch } from "./provider-switch-handoff.js";
 import { parseStoredEvent } from "./thread-data.js";
 import { parseStoredTurnRequestEvent } from "./thread-events.js";
 import { resolveTurnProviderCheckpointId } from "./thread-edit-message.js";
@@ -105,6 +106,16 @@ function resolveAnchoredForkPoint(
   if (anchor === null) {
     forkPointUnavailable(
       `Cannot fork at sequence ${args.sourceSeqEnd}: no turn has started at or before it`,
+    );
+  }
+  if (
+    isAtOrBeforeLatestProviderSwitch(deps.db, {
+      threadId: args.sourceThread.id,
+      sequence: anchor.sequence,
+    })
+  ) {
+    forkPointUnavailable(
+      `Cannot fork at sequence ${args.sourceSeqEnd}: the thread switched provider after it, so that turn ran in another provider session`,
     );
   }
   const completion = readTurnCompletion(deps, {
@@ -219,7 +230,13 @@ export function resolveThreadForkPoint(
   const latestRootTurn = findLastRootStoredTurnStarted(deps.db, {
     threadId: args.sourceThread.id,
   });
-  if (latestRootTurn?.turnId === lastCompletedTurn.turnId) {
+  if (
+    latestRootTurn?.turnId === lastCompletedTurn.turnId ||
+    isAtOrBeforeLatestProviderSwitch(deps.db, {
+      threadId: args.sourceThread.id,
+      sequence: lastCompletedTurn.completedSequence,
+    })
+  ) {
     return tip;
   }
   const completion = readTurnCompletion(deps, {

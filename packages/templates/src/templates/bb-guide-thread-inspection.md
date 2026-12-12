@@ -105,7 +105,9 @@ Inspecting:
   are what the thread's next turn uses: the sticky choice from `bb thread
   update --model`, else the last turn's, else the project default. `--json`
   prints them with service tier and permission mode as `executionOptions`
-  (`null` when no model resolves).
+  (`null` when no model resolves), with `providerId` and
+  `providerSwitchSequence`: the event sequence of the thread's latest provider
+  switch, or 0. Only a switch changes it; a new model from a send does not.
   An archived thread's status line names the archive time, as in `Status: idle
   (archived 11/6/2026, 4:18:02 PM)`; status alone is the run state, so check
   `thread.archivedAt` in `--json`.

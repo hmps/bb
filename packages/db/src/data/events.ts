@@ -43,6 +43,7 @@ import {
   LOCAL_SUBAGENT_TASK_TYPE,
   LOCAL_WORKFLOW_TASK_TYPE,
   THREAD_CONTEXT_CLEAR_OPERATION,
+  THREAD_PROVIDER_SWITCH_OPERATION,
   clientTurnRequestIdSchema,
   getThreadEventScopeTurnId,
   parseStoredThreadEvent,
@@ -5120,7 +5121,7 @@ function buildNewestStoredProviderThreadIdentityQuery(
           FROM events AS context_clear
           WHERE context_clear.thread_id = ${args.threadId}
             AND context_clear.type = 'system/operation'
-            AND json_extract(context_clear.data, '$.operation') = ${THREAD_CONTEXT_CLEAR_OPERATION}
+            AND json_extract(context_clear.data, '$.operation') IN (${THREAD_CONTEXT_CLEAR_OPERATION}, ${THREAD_PROVIDER_SWITCH_OPERATION})
             AND json_extract(context_clear.data, '$.status') = 'completed'
         ), 0)`,
         args.excludedProviderThreadIds.length === 0

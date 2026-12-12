@@ -27,7 +27,8 @@ signatures (see "Looking up the exact API" in distribution.md).
   `restoreEnvironment` `getPluginMetadata` `updatePluginMetadata`
   `experimental_listPluginMetadata` `experimental_listAncestors`
   `experimental_listDescendants` `experimental_listCascade`
-  `experimental_regenerateTitle` `experimental_headState`; sub-areas `events` (`list` `wait`),
+  `experimental_regenerateTitle` `experimental_headState`
+  `experimental_checkProviderSwitch` `experimental_switchProvider`; sub-areas `events` (`list` `wait`),
   `interactions` (`get` `list` `cancel` `resolve` `respond`), `queue`
   (`list`), `queuedMessages` (`create` `list` `update` `delete` `send`
   `reorder` `setGroupBoundary` `experimental_holdForEdit`
@@ -446,6 +447,20 @@ code, such as `thread_not_found`, or null) and `body`. A `callRpc` to a plugin
 that isn't installed or isn't running has `code` `plugin_not_found` or
 `plugin_not_running`. See `backend-events.md` for the refusal codes, optional
 validation issues and mutation rollback behavior.
+
+### Provider switch
+
+`threads.experimental_checkProviderSwitch({ threadId, providerId, model,
+reasoningLevel? })` returns the `snapshotSequence`, the source, the destination
+and the `blockers`, and changes nothing.
+`threads.experimental_switchProvider({ threadId, providerId, model,
+reasoningLevel?, requestId, expectedSnapshotSequence, handoff })` moves an idle
+or failed thread to the destination. The thread keeps its id, workspace,
+history and permission mode. Its next turn starts a new session and receives
+`handoff` once; a later context clear drops it. A thread that changed after the
+check returns 409 `stale_snapshot`; a blocker returns 409 with its code. Send
+the same `requestId` again to get the applied switch with
+`alreadyApplied: true`.
 
 ### Thread files and the delete_finalize hook
 

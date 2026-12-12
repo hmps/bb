@@ -154,6 +154,10 @@
     "category": "thread-content",
     "screenshots": []
   },
+  "thread-switch": {
+    "category": "agents-and-providers",
+    "screenshots": []
+  },
   "git": {
     "category": "code-and-reviews",
     "screenshots": []

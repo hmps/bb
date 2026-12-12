@@ -91,6 +91,8 @@ function mountReply(send: (args: { threadId: string }) => Promise<unknown>) {
           },
           defaultExecutionOptions: async ({ threadId }) => ({
             model: MODELS[threadId] ?? "gpt-sol",
+            providerId: "codex",
+            providerSwitchSequence: 0,
             reasoningLevel: "medium",
             serviceTier: "default",
             permissionMode: "auto",

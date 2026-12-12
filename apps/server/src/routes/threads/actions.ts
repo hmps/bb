@@ -74,6 +74,10 @@ import { acceptThreadSendRequest } from "../../services/threads/thread-send-requ
 import { editThreadMessage } from "../../services/threads/thread-edit-message.js";
 import { clearThreadContextOnRequest } from "../../services/threads/thread-context-clear.js";
 import {
+  checkThreadProviderSwitch,
+  switchThreadProvider,
+} from "../../services/threads/thread-provider-switch.js";
+import {
   buildExecutionOptions,
   dispatchThreadUnarchiveCommand,
   prepareTurnSubmitCommandPayload,
@@ -531,6 +535,26 @@ export function registerThreadActionRoutes(app: Hono, deps: AppDeps): void {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
     await clearThreadContextOnRequest(deps, thread);
     return context.json(operationComplete());
+  });
+
+  post(routes.checkProviderSwitch, async (context, payload) => {
+    const thread = requirePublicThread(deps.db, context.req.param("id"));
+    return context.json(
+      await checkThreadProviderSwitch(deps, {
+        threadId: thread.id,
+        target: payload,
+      }),
+    );
+  });
+
+  post(routes.switchProvider, async (context, payload) => {
+    const thread = requirePublicThread(deps.db, context.req.param("id"));
+    return context.json(
+      await switchThreadProvider(deps, {
+        threadId: thread.id,
+        request: payload,
+      }),
+    );
   });
 
   post(routes.cancelPlan, async (context) => {
