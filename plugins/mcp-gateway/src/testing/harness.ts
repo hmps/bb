@@ -1,8 +1,15 @@
+import { createMemoryLegacySessionStore } from "../engine/legacy-sessions.js";
 import {
   Client,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import type { ElicitRequest, ElicitResult } from "@modelcontextprotocol/client";
+import type {
+  CreateMessageRequest,
+  CreateMessageResult,
+  ElicitRequest,
+  ElicitResult,
+  Root,
+} from "@modelcontextprotocol/client";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { createGateway } from "../engine/gateway.js";
@@ -11,7 +18,11 @@ import type { UpstreamTarget } from "../engine/upstream.js";
 import { createSecretBox } from "../secrets.js";
 import type { Principal } from "../tokens.js";
 import { createFakeServer } from "./fake-server.js";
-import type { FakeServer, FakeServerMode } from "./fake-server.js";
+import type {
+  FakeAppOptions,
+  FakeServer,
+  FakeServerMode,
+} from "./fake-server.js";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
@@ -33,8 +44,14 @@ export interface TestRig {
     onResourcesChanged?: () => void;
     extensions?: Record<string, Record<string, string>>;
     urlElicitation?: boolean;
+
+    sampling?: (
+      params: CreateMessageRequest["params"],
+    ) => CreateMessageResult | Promise<CreateMessageResult>;
+    roots?: Root[];
   }): Promise<Client>;
   restart(): void;
+  legacySessions: ReturnType<typeof createMemoryLegacySessionStore>;
   add(slug: string, mode: FakeServerMode): void;
   close(): Promise<void>;
 }
@@ -46,6 +63,57 @@ export const ANONYMOUS: Principal = {
   hostId: null,
 };
 
+function rpcMethodOf(body: unknown): string | null {
+  if (typeof body !== "string") return null;
+  try {
+    const parsed = z.object({ method: z.string() }).safeParse(JSON.parse(body));
+    return parsed.success ? parsed.data.method : null;
+  } catch {
+    return null;
+  }
+}
+
+function heldAnswer(
+  answer: Promise<Response>,
+  until: Promise<void>,
+  signal: AbortSignal | undefined,
+  stats: { open: number; aborted: number } | undefined,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    if (stats !== undefined) stats.open += 1;
+    const close = (): void => {
+      if (stats !== undefined) stats.open -= 1;
+    };
+    const abort = (): void => {
+      close();
+      if (stats !== undefined) stats.aborted += 1;
+      reject(
+        signal?.reason ??
+          new DOMException("The request was aborted", "AbortError"),
+      );
+    };
+    if (signal?.aborted === true) {
+      abort();
+      return;
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+    void Promise.all([answer, until]).then(
+      ([response]) => {
+        if (signal?.aborted === true) return;
+        signal?.removeEventListener("abort", abort);
+        close();
+        resolve(response);
+      },
+      (error: unknown) => {
+        if (signal?.aborted === true) return;
+        signal?.removeEventListener("abort", abort);
+        close();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
 export function createTestRig(input: {
   servers: Record<string, FakeServerMode>;
   gateway?: Partial<
@@ -53,11 +121,18 @@ export function createTestRig(input: {
       GatewayOptions,
       | "askUser"
       | "callTimeoutMs"
+      | "clientExtensions"
+      | "disabledTools"
       | "earlyHeadAfterMs"
       | "extensions"
       | "now"
+      | "onCatalogChanged"
       | "parkTtlMs"
       | "taskHoldMs"
+      | "lateAnswerMs"
+      | "toolsPageSize"
+      | "listPageSize"
+      | "sessionIdleMs"
     >
   >;
 
@@ -66,13 +141,29 @@ export function createTestRig(input: {
   skills?: string[];
   toolsOnly?: string[];
   tasks?: string[];
+  subscriptions?: string[];
+  resumable?: string[];
+  logging?: string[];
+  pageSize?: Record<string, number>;
 
   bridgeTools?: boolean;
+
+  relayTools?: boolean;
 
   headers?: Record<string, Record<string, string>>;
   requireHeader?: Record<string, { name: string; value: string }>;
 
   standaloneStreamDelayMs?: number;
+
+  holdAnswers?: {
+    method: string;
+    until: Promise<void>;
+    stats?: { open: number; aborted: number };
+  };
+
+  extraTools?: Record<string, number>;
+
+  apps?: Record<string, FakeAppOptions>;
 }): TestRig {
   const servers: Record<string, FakeServer> = {};
   const targets: UpstreamTarget[] = [];
@@ -86,7 +177,18 @@ export function createTestRig(input: {
       toolsOnly: input.toolsOnly?.includes(slug) === true,
       tasks: input.tasks?.includes(slug) === true,
       bridgeTools: input.bridgeTools === true,
+      relayTools: input.relayTools === true,
+      subscriptions: input.subscriptions?.includes(slug) === true,
+      logging: input.logging?.includes(slug) === true,
+      resumable: input.resumable?.includes(slug) === true,
+      ...(input.pageSize?.[slug] === undefined
+        ? {}
+        : { pageSize: input.pageSize[slug] }),
       ...(required === undefined ? {} : { requireHeader: required }),
+      ...(input.extraTools?.[slug] === undefined
+        ? {}
+        : { extraTools: input.extraTools[slug] }),
+      ...(input.apps?.[slug] === undefined ? {} : { apps: input.apps[slug] }),
     });
     servers[slug] = server;
     targets.push({
@@ -106,6 +208,19 @@ export function createTestRig(input: {
     );
     if (server === undefined)
       return Promise.reject(new Error(`no fake server at ${request.url}`));
+    const held = input.holdAnswers;
+    if (
+      held !== undefined &&
+      request.method === "POST" &&
+      rpcMethodOf(init?.body) === held.method
+    ) {
+      return heldAnswer(
+        server.fetch(resource, init),
+        held.until,
+        init?.signal ?? undefined,
+        held.stats,
+      );
+    }
     const delayMs =
       request.method === "GET" ? (input.standaloneStreamDelayMs ?? 0) : 0;
     if (delayMs === 0) return server.fetch(resource, init);
@@ -115,8 +230,10 @@ export function createTestRig(input: {
   };
   const events: TestRig["events"] = [];
   const box = createSecretBox(randomBytes(32));
+  const legacySessions = createMemoryLegacySessionStore();
   const start = (): Gateway =>
     createGateway({
+      legacySessions,
       connections: () => targets,
       box,
       version: "0.0.0-test",
@@ -135,6 +252,7 @@ export function createTestRig(input: {
     },
     servers,
     events,
+    legacySessions,
     async connect({
       era,
       view,
@@ -145,6 +263,8 @@ export function createTestRig(input: {
       onResourcesChanged,
       extensions,
       urlElicitation,
+      sampling,
+      roots,
     }) {
       const client = new Client(
         { name: `test-${era}-client`, version: "1.0.0" },
@@ -159,6 +279,8 @@ export function createTestRig(input: {
                   },
                 }),
             ...(extensions === undefined ? {} : { extensions }),
+            ...(sampling === undefined ? {} : { sampling: {} }),
+            ...(roots === undefined ? {} : { roots: {} }),
           },
           versionNegotiation: {
             mode: era === "modern" ? { pin: "2026-07-28" } : "legacy",
@@ -181,10 +303,25 @@ export function createTestRig(input: {
           answer(request.params),
         );
       }
+      if (sampling !== undefined) {
+        client.setRequestHandler("sampling/createMessage", (request) =>
+          sampling(request.params),
+        );
+      }
+      if (roots !== undefined) {
+        client.setRequestHandler("roots/list", () => ({ roots }));
+      }
       await client.connect(
         new StreamableHTTPClientTransport(new URL("http://gateway.test/mcp"), {
-          fetch: (resource, init) =>
-            gateway.handle(new Request(resource, init), view, principal),
+          fetch: (resource, init) => {
+            const request = new Request(resource, init);
+            init?.signal?.addEventListener(
+              "abort",
+              () => request.signal.reason as unknown,
+              { once: true },
+            );
+            return gateway.handle(request, view, principal);
+          },
         }),
       );
       clients.push(client);
@@ -231,8 +368,13 @@ export async function modernRequest(
     params: Record<string, unknown>;
     elicitation?: boolean | "url";
     extensions?: Record<string, Record<string, unknown>>;
+    logLevel?: string;
+    capabilities?: Record<string, unknown>;
+    headers?: Record<string, string>;
   },
-): Promise<z.infer<typeof rpcReplySchema> & { status: number }> {
+): Promise<
+  z.infer<typeof rpcReplySchema> & { status: number; messages: unknown[] }
+> {
   const named = input.params.name ?? input.params.taskId ?? input.params.uri;
   const name: Record<string, string> =
     typeof named === "string" ? { "mcp-name": named } : {};
@@ -243,6 +385,7 @@ export async function modernRequest(
         ? { elicitation: { form: {}, url: {} } }
         : { elicitation: { form: {} } }),
     ...(input.extensions === undefined ? {} : { extensions: input.extensions }),
+    ...input.capabilities,
   };
   const response = await gateway.handle(
     new Request("http://gateway.test/mcp", {
@@ -253,6 +396,7 @@ export async function modernRequest(
         "mcp-protocol-version": "2026-07-28",
         "mcp-method": input.method,
         ...name,
+        ...input.headers,
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
@@ -267,6 +411,9 @@ export async function modernRequest(
               version: "1.0.0",
             },
             "io.modelcontextprotocol/clientCapabilities": capabilities,
+            ...(input.logLevel === undefined
+              ? {}
+              : { "io.modelcontextprotocol/logLevel": input.logLevel }),
           },
         },
       }),
@@ -275,15 +422,16 @@ export async function modernRequest(
     input.principal,
   );
   const body = await response.text();
-  const data = body
+  const lines = body
     .split(/\r?\n/u)
     .filter((line) => line.startsWith("data:"))
     .map((line) => line.slice(5).trim())
-    .filter((line) => line !== "")
-    .at(-1);
+    .filter((line) => line !== "");
+  const data = lines.at(-1);
   return {
     ...rpcReplySchema.parse(JSON.parse(data ?? body)),
     status: response.status,
+    messages: lines.slice(0, -1).map((line): unknown => JSON.parse(line)),
   };
 }
 

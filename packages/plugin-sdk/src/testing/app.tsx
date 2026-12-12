@@ -132,6 +132,7 @@ import {
   type ExperimentalPanelTabs,
   type ExperimentalInfoSectionProps,
   type ExperimentalThreadTabProps,
+  type ExperimentalThreadInfoEnvironmentRowsProps,
   type ExperimentalSearchPickerOptionsArgs,
   type ExperimentalDetailRowProps,
   type ExperimentalInfoListProps,
@@ -180,7 +181,11 @@ import {
   type SourceCodeProps,
   type JsonValue,
 } from "@get-bb/plugin-sdk";
-import { matchesAppShortcutKey, pluginIdSchema } from "@bb/domain";
+import {
+  isMacKeyboardPlatform,
+  matchesAppShortcutKey,
+  pluginIdSchema,
+} from "@bb/domain";
 import {
   assertTestMessageSeq,
   assertTestSettingsTarget,
@@ -1774,6 +1779,20 @@ function TestThreadInfo({ threadId }: ExperimentalThreadTabProps) {
   return <section aria-label="Thread info" data-thread-id={threadId} />;
 }
 
+/** Stand-in for bb's environment Info rows; marks the environment it was given. */
+function TestThreadInfoEnvironmentRows({
+  environment,
+  omitRows = [],
+}: ExperimentalThreadInfoEnvironmentRowsProps) {
+  return (
+    <div
+      data-testid="bb-thread-info-environment-rows"
+      data-environment-id={environment?.id ?? ""}
+      data-omit-rows={omitRows.join(" ")}
+    />
+  );
+}
+
 /** Stand-in for bb's collapsible stack card; always shows its body. */
 function TestCollapsibleStackCard({
   label,
@@ -2152,7 +2171,12 @@ const testPluginSdkApp = {
       ] ?? null
     );
   },
-  experimental_matchesShortcutKey: matchesAppShortcutKey,
+  experimental_matchesShortcutKey: (event, key) =>
+    matchesAppShortcutKey(
+      event,
+      key,
+      isMacKeyboardPlatform(globalThis.navigator?.platform ?? ""),
+    ),
   experimental_sliceUtf16Head: sliceUtf16Head,
   experimental_searchPickerOptions: testSearchPickerOptions,
   experimental_ImageLightbox: TestImageLightbox,
@@ -2189,6 +2213,7 @@ const testPluginSdkApp = {
   experimental_Diff: TestDiff,
   experimental_InfoSection: TestInfoSection,
   experimental_ThreadInfo: TestThreadInfo,
+  experimental_ThreadInfoEnvironmentRows: TestThreadInfoEnvironmentRows,
   experimental_CollapsibleStackCard: TestCollapsibleStackCard,
   experimental_DetailRow: TestDetailRow,
   experimental_ThreadContextCardRow: TestThreadContextCardRow,
@@ -2578,15 +2603,17 @@ export async function loadPluginApp(
     );
   }
   loadingWithServers = options.hasServers ?? false;
+  let collected: ReturnType<typeof collectPluginAppRegistrations>;
   try {
-    const collected = collectPluginAppRegistrations(definition);
-    return {
-      ...collected,
-      ...capturedCommands(collected.commandPaletteActions),
-    };
+    collected = collectPluginAppRegistrations(definition);
   } finally {
     loadingWithServers = false;
   }
+  await Promise.allSettled(startedTestLazyLoads.splice(0));
+  return {
+    ...collected,
+    ...capturedCommands(collected.commandPaletteActions),
+  };
 }
 
 function capturedCommands(

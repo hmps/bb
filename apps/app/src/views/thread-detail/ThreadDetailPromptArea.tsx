@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
@@ -220,6 +221,7 @@ interface ThreadDetailPromptAreaProps {
   providerCommands: readonly ProviderCommand[] | null;
   sessionOptions: readonly ThreadTimelineSessionOption[] | null;
   modelFallback: ThreadTimelineModelFallback | null;
+  failedTurnNotice: ReactNode;
   activeWorkflows: TimelineWorkflowWorkRow[];
   activeBackgroundCommands: TimelineWorkflowWorkRow[];
   childThreadsSection: ThreadPromptChildThreadsSection | null;
@@ -509,6 +511,7 @@ export function ThreadDetailPromptArea({
   providerCommands,
   sessionOptions,
   modelFallback,
+  failedTurnNotice,
   activeWorkflows,
   activeBackgroundCommands,
   childThreadsSection,
@@ -2472,6 +2475,7 @@ export function ThreadDetailPromptArea({
     <FollowUpPromptBox
       id={composerId}
       attachments={bottomAttachmentsConfig}
+      leadingBanner={pendingInteractionNode ? null : failedTurnNotice}
       stack={pendingInteractionNode ? pendingInteractionStack : promptStack}
       pendingInteraction={pendingInteractionNode}
       activePromptMode={isHandoffSelection ? null : activePromptMode}

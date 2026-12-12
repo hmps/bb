@@ -9,7 +9,18 @@ import { z } from "zod";
 import { startGatewayServer } from "../../../apps/server/test/helpers/mcp-gateway.js";
 import { getRequestListener } from "@hono/node-server";
 import { createTasksFixture } from "../src/testing/tasks-fixture.js";
-import app from "./upstream/everything-server.js";
+
+const fixture = z
+  .object({ default: z.custom<Parameters<typeof createServer>[1]>() })
+  .parse(
+    await import(
+      process.env.MCP_CONFORMANCE_FIXTURE ?? "./upstream/everything-server.js"
+    ),
+  );
+const app = fixture.default;
+const twin = z
+  .object({ default: z.custom<Parameters<typeof createServer>[1]>() })
+  .parse(await import("./upstream/era-twin.js")).default;
 
 const TASK_SCENARIOS = [
   "tasks-lifecycle",
@@ -67,7 +78,13 @@ async function tasksLeg(url: string, output: string) {
   console.table(results);
 }
 
-async function suite(leg: "server" | "client", args: string[], output: string) {
+async function suite(
+  leg: "server" | "client",
+  args: string[],
+  output: string,
+  revision: "2026-07-28" | "2025-11-25" = "2026-07-28",
+  run: "plain" | "run-c" = "plain",
+) {
   const cli = fileURLToPath(
     import.meta.resolve("@modelcontextprotocol/conformance/dist/index.js"),
   );
@@ -79,11 +96,15 @@ async function suite(leg: "server" | "client", args: string[], output: string) {
       leg,
       ...args,
       "--requirements",
-      "2026-07-28",
+      revision,
       "--expected-failures",
-      "conformance/expected-failures.yaml",
+      run === "run-c"
+        ? `conformance/expected-failures-run-c-${revision}.yaml`
+        : revision === "2026-07-28"
+          ? "conformance/expected-failures.yaml"
+          : `conformance/expected-failures-${revision}.yaml`,
       "--output-dir",
-      join(output, leg),
+      join(output, run === "run-c" ? "run-c" : leg, revision),
     ],
     { stdio: "inherit" },
   );
@@ -109,6 +130,7 @@ async function listening(server: Server) {
 
 async function serverLeg(output: string) {
   await using upstream = await listening(createServer(app));
+  await using twinUpstream = await listening(createServer(twin));
   const tasksFixture = createTasksFixture();
   const tasksListener = getRequestListener((request) =>
     tasksFixture.fetch(request),
@@ -125,6 +147,24 @@ async function serverLeg(output: string) {
       url: upstream.origin + "/mcp",
     });
     await rpc("connections.add", {
+      name: "Everything, 2025-11-25",
+      slug: "legacy",
+      era: "legacy",
+      url: upstream.origin + "/mcp",
+    });
+    await rpc("connections.add", {
+      name: "Era twin, 2025-11-25",
+      slug: "twin_legacy",
+      era: "legacy",
+      url: twinUpstream.origin + "/twin/mcp",
+    });
+    await rpc("connections.add", {
+      name: "Era twin, 2026-07-28",
+      slug: "twin_modern",
+      era: "modern",
+      url: twinUpstream.origin + "/twin/mcp",
+    });
+    await rpc("connections.add", {
       name: "Tasks",
       slug: "tasks",
       era: "modern",
@@ -137,11 +177,13 @@ async function serverLeg(output: string) {
       .object({ token: z.string(), header: z.string(), url: z.url() })
       .parse(JSON.parse(result.stdout));
     const targets = new Map(
-      ["everything", "tasks"].map((slug) => {
-        const target = new URL(url);
-        target.searchParams.set("connection", slug);
-        return ["/" + slug + "/mcp", target] as const;
-      }),
+      ["everything", "legacy", "twin_legacy", "twin_modern", "tasks"].map(
+        (slug) => {
+          const target = new URL(url);
+          target.searchParams.set("connection", slug);
+          return ["/" + slug + "/mcp", target] as const;
+        },
+      ),
     );
     await using proxy = await listening(
       createServer((req, res) => {
@@ -175,6 +217,26 @@ async function serverLeg(output: string) {
       }),
     );
     await suite("server", ["--url", proxy.origin + "/mcp"], output);
+    await suite(
+      "server",
+      ["--url", proxy.origin + "/legacy/mcp"],
+      output,
+      "2025-11-25",
+    );
+    await suite(
+      "server",
+      ["--url", proxy.origin + "/twin_legacy/mcp"],
+      output,
+      "2026-07-28",
+      "run-c",
+    );
+    await suite(
+      "server",
+      ["--url", proxy.origin + "/twin_modern/mcp"],
+      output,
+      "2025-11-25",
+      "run-c",
+    );
     await tasksLeg(proxy.origin + "/tasks/mcp", output);
   } finally {
     await server.close();
@@ -183,18 +245,16 @@ async function serverLeg(output: string) {
 }
 
 const output = await mkdtemp(join(tmpdir(), "bb-mcp-conformance-"));
+const clientArgs = [
+  "--command",
+  "node --import tsx src/testing/conformance-client.ts",
+  "--timeout",
+  "120000",
+];
 try {
   await serverLeg(output);
-  await suite(
-    "client",
-    [
-      "--command",
-      "node --import tsx src/testing/conformance-client.ts",
-      "--timeout",
-      "120000",
-    ],
-    output,
-  );
+  await suite("client", clientArgs, output);
+  await suite("client", clientArgs, output, "2025-11-25");
 } finally {
   await rm(output, { recursive: true, force: true });
 }

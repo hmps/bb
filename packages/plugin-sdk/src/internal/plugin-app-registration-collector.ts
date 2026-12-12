@@ -1,3 +1,8 @@
+import {
+  collectAppSlots,
+  type CollectedAppSlot,
+  type CreateAppOutlet,
+} from "./app-slots.js";
 import type { ComponentType } from "react";
 import { z } from "zod";
 import type {
@@ -12,6 +17,7 @@ import type {
   ExperimentalSidebarFooterDisclosureRegistration,
   ExperimentalSidebarFooterItemRegistration,
   PluginAppDefinition,
+  PluginAppBuilder,
   PluginContentScriptRegistration,
   PluginDiffRendererRegistration,
   ExperimentalComposerRegistration,
@@ -610,6 +616,7 @@ function collectThreadContextItemCard(
 }
 
 export interface CollectedPluginAppRegistrations {
+  appSlots: CollectedAppSlot[];
   homepageSections: PluginHomepageSectionRegistration[];
   settingsSections: PluginSettingsSectionRegistration[];
   appOverlays: ExperimentalAppOverlayRegistration[];
@@ -746,10 +753,14 @@ function collectPanelAction<C, Run>(
 export function collectPluginAppRegistrations(
   definition: PluginAppDefinition,
   onWarning: (message: string) => void = (message) => console.warn(message),
+  createOutlet: CreateAppOutlet = () =>
+    ({ children }) =>
+      children ?? null,
 ): CollectedPluginAppRegistrations {
   const commandShortcutSchema = createCommandShortcutSchema();
   const sidebarFooterItems: CollectedSidebarFooterItem[] = [];
   const collected: CollectedPluginAppRegistrations = {
+    appSlots: [],
     homepageSections: [],
     settingsSections: [],
     appOverlays: [],
@@ -1063,7 +1074,7 @@ export function collectPluginAppRegistrations(
     },
   };
 
-  definition.setup({
+  const builder: PluginAppBuilder = {
     commands: { register: registerCommand },
     slots: {
       ...legacySlotAliases,
@@ -1733,9 +1744,22 @@ export function collectPluginAppRegistrations(
       experimental_timelineRenderer(registration) {
         const kind = "slots.experimental_timelineRenderer";
         const itemKind = requireTimelineRendererKind(kind, registration?.kind);
-        requireUniqueId(kind, seenIds.timelineRenderer, itemKind);
+        const ownsTool = optionalFunction(
+          kind,
+          "ownsTool",
+          registration.ownsTool,
+        );
+        if (ownsTool !== undefined && itemKind !== "tool") {
+          throw new Error(`${kind}: "ownsTool" is only for kind "tool"`);
+        }
+        requireUniqueId(
+          kind,
+          seenIds.timelineRenderer,
+          ownsTool === undefined ? itemKind : `${itemKind}:ownsTool`,
+        );
         collected.timelineRenderers.push({
           kind: itemKind,
+          ...(ownsTool === undefined ? {} : { ownsTool }),
           component: requireComponent(kind, registration.component),
         });
       },
@@ -1817,7 +1841,19 @@ export function collectPluginAppRegistrations(
         collected.contentScripts.push({ id, mount: registration.mount });
       },
     },
-  });
+  };
+  if (
+    "apiVersion" in definition &&
+    definition.apiVersion === "context-preview.1"
+  ) {
+    const setup: (
+      builder: PluginAppBuilder,
+      slots: ReturnType<typeof collectAppSlots>,
+    ) => void = definition.setup;
+    setup(builder, collectAppSlots(collected.appSlots, createOutlet));
+  } else {
+    definition.setup(builder);
+  }
 
   attachLegacySidebarHeaders(
     collected.experimentalSidebarNavigations,

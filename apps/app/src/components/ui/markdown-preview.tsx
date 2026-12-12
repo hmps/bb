@@ -1,13 +1,9 @@
 import { isWindowsHostPath } from "@bb/domain";
 import { parseApplicationUrl } from "@bb/domain/application-url";
 import { openApplicationUrl } from "@/lib/application-url";
+import { isVideoAttachment } from "@/lib/video-attachments";
 import { useRecheckedLocalImageSrc } from "./markdown-local-image-recheck";
-import {
-  forgetMarkdownImageSize,
-  recallMarkdownImageSize,
-  rememberMarkdownImageSize,
-  type MarkdownImageSize,
-} from "./markdown-image-sizes";
+import { useRememberedImageSize } from "./markdown-image-sizes";
 import {
   Children,
   cloneElement,
@@ -189,10 +185,13 @@ interface BuildMarkdownComponentsArgs {
   hasMessageDirectives: boolean;
 }
 
+type MarkdownMediaNode = Parameters<UrlTransform>[2];
+
 interface MarkdownRenderOptions {
   imagePolicy: MarkdownImagePolicy;
   linkRouting: MarkdownLinkRouting | undefined;
   localImageSources: ReadonlySet<string>;
+  localVideoNodes: WeakSet<MarkdownMediaNode>;
   preferredTheme: Theme;
   rewriteLocalhostLinks: boolean;
   setExpandedImage: ExpandedMarkdownImageSetter;
@@ -204,6 +203,7 @@ interface BuildLocalAwareUrlTransformArgs {
   localFileRouting: MarkdownLocalFileLinkRouting | undefined;
   localImageRouting: MarkdownLocalImageRouting | undefined;
   localImageSources: Set<string>;
+  localVideoNodes: WeakSet<MarkdownMediaNode>;
 }
 
 interface MarkdownImageRendererArgs {
@@ -540,6 +540,7 @@ function buildLocalAwareUrlTransform({
   localFileRouting,
   localImageRouting,
   localImageSources,
+  localVideoNodes,
 }: BuildLocalAwareUrlTransformArgs): UrlTransform {
   return (value, key, node) => {
     if (key === "href" && localFileRouting !== undefined) {
@@ -575,6 +576,13 @@ function buildLocalAwareUrlTransform({
           localImage.link,
           localImage.sourceKind,
         );
+        if (
+          node.tagName === "img" &&
+          !localImageRouting.imagesOnly &&
+          isVideoAttachment({ path: localImage.link.path })
+        ) {
+          localVideoNodes.add(node);
+        }
         localImageSources.add(src);
         return src;
       }
@@ -1148,15 +1156,8 @@ function MarkdownRenderedImage({
   const openGallery = useContext(InlineImageGalleryContext);
   const sourceUrl = typeof src === "string" ? src : "";
   const imageUrl = useRecheckedLocalImageSrc(sourceUrl, isLocalImage);
-  const [learned, setLearned] = useState<{
-    src: string;
-    size: MarkdownImageSize | null;
-  } | null>(null);
-  const learnedHere = learned?.src === sourceUrl ? learned : null;
-  const size =
-    learnedHere === null
-      ? recallMarkdownImageSize(sourceUrl)
-      : learnedHere.size;
+  const remembered = useRememberedImageSize(sourceUrl);
+  const size = remembered.size;
   const authorSized =
     imageAttributes.width !== undefined ||
     imageAttributes.height !== undefined ||
@@ -1168,46 +1169,32 @@ function MarkdownRenderedImage({
           "--markdown-image-width": String(size.width),
           "--markdown-image-height": String(size.height),
         };
-  const awaitingSize = !authorSized && size === null && learnedHere === null;
+  const awaitingSize = !authorSized && remembered.awaitingSize;
+  const knowsBox =
+    reservedStyle !== null ||
+    (imageAttributes.width !== undefined &&
+      imageAttributes.height !== undefined);
   if (!imageUrl) return null;
   return (
     <img
       {...imageAttributes}
+      {...(reservedStyle !== null && size !== null
+        ? { width: size.width, height: size.height }
+        : null)}
       src={imageUrl}
       alt={typeof alt === "string" ? alt : "Image"}
       className={cn(
         "my-2 max-h-[max(384px,50vh)] max-w-full cursor-zoom-in object-contain",
         reservedStyle !== null &&
-          "aspect-[var(--markdown-image-width)/var(--markdown-image-height)] [contain-intrinsic-size:calc(var(--markdown-image-width)*1px)_calc(var(--markdown-image-height)*1px)] [contain:size]",
+          "aspect-[var(--markdown-image-width)/var(--markdown-image-height)] h-auto w-[min(100%,calc(var(--markdown-image-width)*1px),calc(max(384px,50vh)*var(--markdown-image-width)/var(--markdown-image-height)))] [contain-intrinsic-size:calc(var(--markdown-image-width)*1px)_calc(var(--markdown-image-height)*1px)] [contain:size]",
         awaitingSize && "[contain-intrinsic-size:0_0] [contain:size]",
       )}
       style={reservedStyle ?? imageAttributes.style}
-      loading="lazy"
+      loading={knowsBox ? "lazy" : "eager"}
       data-markdown-image=""
       data-markdown-image-offset={sourceOffset}
-      onLoad={(event) => {
-        const { naturalWidth, naturalHeight } = event.currentTarget;
-        if (naturalWidth === 0 || naturalHeight === 0) {
-          if (awaitingSize) setLearned({ src: sourceUrl, size: null });
-          return;
-        }
-        rememberMarkdownImageSize(sourceUrl, {
-          width: naturalWidth,
-          height: naturalHeight,
-        });
-        if (size?.width !== naturalWidth || size.height !== naturalHeight) {
-          setLearned({
-            src: sourceUrl,
-            size: { width: naturalWidth, height: naturalHeight },
-          });
-        }
-      }}
-      onError={() => {
-        forgetMarkdownImageSize(sourceUrl);
-        if (learnedHere === null || learnedHere.size !== null) {
-          setLearned({ src: sourceUrl, size: null });
-        }
-      }}
+      onLoad={remembered.onLoad}
+      onError={remembered.onError}
       onClick={(event) => {
         if (openGallery) {
           openGallery(event.currentTarget);
@@ -1471,7 +1458,7 @@ function MarkdownImage({
   "data-markdown-image-offset": pieceOffset,
   ...imageAttributes
 }: MarkdownImageProps) {
-  const { imagePolicy, localImageSources, setExpandedImage } =
+  const { imagePolicy, localImageSources, localVideoNodes, setExpandedImage } =
     useMarkdownRenderOptions();
   if (imagePolicy === "alt-text") {
     return (
@@ -1479,6 +1466,9 @@ function MarkdownImage({
         [Image: {typeof alt === "string" && alt.length > 0 ? alt : "image"}]
       </span>
     );
+  }
+  if (node !== undefined && localVideoNodes.has(node)) {
+    return <MarkdownVideo src={src} aria-label={alt} />;
   }
   const sourceOffset = pieceOffset ?? node?.position?.start.offset;
   return (
@@ -1733,23 +1723,28 @@ function MarkdownPreviewComponent({
       }),
     [hasThreadMentions, hasPromptMentions, hasMessageDirectives],
   );
-  const { localImageSources, resolvedUrlTransform } = useMemo(() => {
-    const sources = new Set<string>();
-    return {
-      localImageSources: sources,
-      resolvedUrlTransform: buildLocalAwareUrlTransform({
-        fallbackUrlTransform: urlTransform,
-        localFileRouting,
-        localImageRouting,
+  const { localImageSources, localVideoNodes, resolvedUrlTransform } =
+    useMemo(() => {
+      const sources = new Set<string>();
+      const videoNodes = new WeakSet<MarkdownMediaNode>();
+      return {
         localImageSources: sources,
-      }),
-    };
-  }, [localFileRouting, localImageRouting, urlTransform]);
+        localVideoNodes: videoNodes,
+        resolvedUrlTransform: buildLocalAwareUrlTransform({
+          fallbackUrlTransform: urlTransform,
+          localFileRouting,
+          localImageRouting,
+          localImageSources: sources,
+          localVideoNodes: videoNodes,
+        }),
+      };
+    }, [localFileRouting, localImageRouting, urlTransform]);
   const markdownRenderOptions = useMemo<MarkdownRenderOptions>(
     () => ({
       imagePolicy,
       linkRouting,
       localImageSources,
+      localVideoNodes,
       preferredTheme,
       rewriteLocalhostLinks,
       setExpandedImage,
@@ -1759,6 +1754,7 @@ function MarkdownPreviewComponent({
       imagePolicy,
       linkRouting,
       localImageSources,
+      localVideoNodes,
       preferredTheme,
       rewriteLocalhostLinks,
       threadMentions,

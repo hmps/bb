@@ -5,7 +5,11 @@ import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CreateMessageRequestSchema,
+  ListRootsRequestSchema,
+  ResultSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 const capabilities = z
@@ -15,6 +19,18 @@ const client = new Client(
   { name: "fake-agent", version: "1" },
   { capabilities },
 );
+if (capabilities.sampling !== undefined) {
+  client.setRequestHandler(CreateMessageRequestSchema, async () => ({
+    role: "assistant",
+    content: { type: "text", text: "Hello from the fake agent" },
+    model: "fake-agent-model",
+  }));
+}
+if (capabilities.roots !== undefined) {
+  client.setRequestHandler(ListRootsRequestSchema, async () => ({
+    roots: [{ uri: "file:///fake-agent/root", name: "root" }],
+  }));
+}
 const notifications = [];
 client.fallbackNotificationHandler = async (notification) => {
   notifications.push(notification);
@@ -61,6 +77,16 @@ async function control(req, res) {
 const server = createServer((req, res) => {
   control(req, res).catch((error) => res.writeHead(500).end(String(error)));
 });
+function expandEnv(value) {
+  let expanded = "";
+  let at = 0;
+  for (const match of value.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu)) {
+    expanded +=
+      value.slice(at, match.index) + (process.env[match[1]] ?? match[0]);
+    at = match.index + match[0].length;
+  }
+  return expanded + value.slice(at);
+}
 async function connect(config) {
   const { bb } = z
     .object({
@@ -74,7 +100,14 @@ async function connect(config) {
   const listening = Promise.withResolvers();
   await client.connect(
     new StreamableHTTPClientTransport(new URL(bb.url), {
-      requestInit: { headers: bb.headers },
+      requestInit: {
+        headers: Object.fromEntries(
+          Object.entries(bb.headers).map(([name, value]) => [
+            name,
+            expandEnv(value),
+          ]),
+        ),
+      },
       fetch: async (input, init) => {
         const response = await fetch(input, init);
         if (init.method === "GET" && response.ok) listening.resolve();

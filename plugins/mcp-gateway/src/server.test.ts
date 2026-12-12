@@ -228,6 +228,136 @@ describe("the gateway plugin", () => {
     }
   });
 
+  it("lists, names and revokes the tokens the CLI prints, and ends a revoked token's sessions", async () => {
+    const url = await listen("modern");
+    const { host, cli } = load();
+    await cli("add", url, "--slug", "fake");
+    const mintedSchema = z.object({
+      token: z.string(),
+      id: z.string(),
+      name: z.string().nullable(),
+      expiresAt: z.string(),
+    });
+    const cursor = mintedSchema.parse(
+      (await cli("token", "--name", "Cursor", "--json")).json(),
+    );
+    const plain = mintedSchema.parse((await cli("token", "--json")).json());
+    expect(cursor.name).toBe("Cursor");
+    expect(plain.name).toBeNull();
+    const text = await cli("token");
+    expect(text.stdout).toMatch(/bb mcp-gateway revoke-token \S+/u);
+
+    const connect = async (token: string) => {
+      const client = new Client(
+        { name: "outside", version: "1" },
+        { versionNegotiation: { mode: "legacy" } },
+      );
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL("http://gateway.test/mcp"), {
+          fetch: async (resource, init) => {
+            const request = new Request(resource, init);
+            const headers = new Headers(request.headers);
+            headers.set(TOKEN_HEADER, token);
+            return host.harness.behavior.fetchHttp(request.method, "/mcp", {
+              headers: Object.fromEntries(headers.entries()),
+              ...(request.method === "POST"
+                ? { body: await request.text() }
+                : {}),
+            });
+          },
+        }),
+      );
+      cleanups.push(() => client.close());
+      return client;
+    };
+    const revoked = await connect(cursor.token);
+    const kept = await connect(plain.token);
+    expect(
+      firstText(
+        await revoked.callTool({
+          name: "fake__echo",
+          arguments: { text: "a" },
+        }),
+      ),
+    ).toBe("echo(modern): a");
+
+    const listedSchema = z.object({
+      tokens: z.array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          scope: z.object({
+            threadId: z.string().nullable(),
+            projectId: z.string().nullable(),
+          }),
+          createdAt: z.string(),
+          expiresAt: z.string(),
+          lastUsedAt: z.string().nullable(),
+          revokedAt: z.string().nullable(),
+        }),
+      ),
+    });
+    const listed = listedSchema.parse((await cli("tokens", "--json")).json());
+    expect(listed.tokens.map((token) => [token.id, token.name])).toEqual([
+      [cursor.id, "Cursor"],
+      [plain.id, "CLI"],
+      [expect.any(String), "CLI"],
+    ]);
+    expect(listed.tokens[0]).toMatchObject({
+      scope: { threadId: null, projectId: null },
+      expiresAt: cursor.expiresAt,
+      lastUsedAt: expect.any(String),
+      revokedAt: null,
+    });
+    const listedText = (await cli("tokens")).stdout ?? "";
+    expect(listedText).toContain(`${cursor.id}  Cursor  global connections`);
+    for (const secret of [cursor.token, plain.token]) {
+      expect(listedText).not.toContain(secret);
+      expect(JSON.stringify(listed)).not.toContain(secret);
+    }
+
+    const fromThread = await host.harness.behavior.runCli(
+      ["revoke-token", cursor.id],
+      { threadId: "thr_agent", projectId: "proj_1" },
+    );
+    expect(fromThread.exitCode).not.toBe(0);
+    expect(
+      firstText(
+        await revoked.callTool({
+          name: "fake__echo",
+          arguments: { text: "b" },
+        }),
+      ),
+    ).toBe("echo(modern): b");
+
+    const done = await cli("revoke-token", cursor.id, "--json");
+    expect(done.json()).toEqual({
+      id: cursor.id,
+      outcome: "revoked",
+      ended: 1,
+    });
+    await expect(
+      revoked.callTool({ name: "fake__echo", arguments: { text: "c" } }),
+    ).rejects.toThrow();
+    await expect(connect(cursor.token)).rejects.toThrow();
+    expect(
+      firstText(
+        await kept.callTool({ name: "fake__echo", arguments: { text: "d" } }),
+      ),
+    ).toBe("echo(modern): d");
+    expect(
+      listedSchema.parse((await cli("tokens", "--json")).json()).tokens[0]
+        ?.revokedAt,
+    ).toEqual(expect.any(String));
+    expect((await cli("revoke-token", cursor.id)).stdout).toBe(
+      `Token ${cursor.id} was already revoked.`,
+    );
+    expect((await cli("revoke-token", "nope")).exitCode).not.toBe(0);
+    expect(
+      (await cli("revoke-token", "--", "-nope", "--json")).stdout,
+    ).not.toContain("unknown_option");
+  });
+
   it("offers the same operations over RPC", async () => {
     const url = await listen("modern");
     const { host } = load();
@@ -294,6 +424,9 @@ describe("the gateway plugin", () => {
       "bb_mcp_list_resources",
       "bb_mcp_read_resource",
       "bb_mcp_get_prompt",
+      "bb_mcp_list_skills",
+      "bb_mcp_load_skill",
+      "bb_mcp_read_skill_file",
       "bb_mcp_add_connection",
       "bb_mcp_import_connections",
       "bb_mcp_update_connection",
