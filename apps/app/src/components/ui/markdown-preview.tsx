@@ -56,6 +56,7 @@ import {
 import { CopyButton } from "./copy-button.js";
 import { Icon } from "@bb/shared-ui/icon";
 import { LINE_WRAP_LABEL } from "@/lib/code-overflow-mode";
+import { useContentHoldingToggle } from "@/components/thread/timeline/conversation-message-overflow";
 import {
   Tooltip,
   TooltipContent,
@@ -803,6 +804,35 @@ function renderMarkdownLocalFileContextMenuItem(
   );
 }
 
+export const StreamingMarkdownContext = createContext(false);
+
+const HighlightedLine = memo(function HighlightedLine({
+  className,
+  html,
+}: {
+  className: string;
+  html: string;
+}) {
+  return (
+    <span className={className} dangerouslySetInnerHTML={{ __html: html }} />
+  );
+});
+
+function streamingCodeProps(html: string) {
+  const children: ReactNode[] = [];
+  for (const [index, line] of html.split("\n").entries()) {
+    const match = /^<span class="(sh__line[^"]*)">(.*)<\/span>$/u.exec(line);
+    if (match === null) {
+      return { dangerouslySetInnerHTML: { __html: html } };
+    }
+    if (children.length > 0) children.push("\n");
+    children.push(
+      <HighlightedLine key={index} className={match[1]!} html={match[2]!} />,
+    );
+  }
+  return { children };
+}
+
 function MarkdownCodeBlock({
   codeProps,
   codeText,
@@ -817,6 +847,9 @@ function MarkdownCodeBlock({
   preferredTheme: Theme;
 }) {
   const [softWrap, setSoftWrap] = useState(false);
+  const toggleWrap = useContentHoldingToggle("top", () => {
+    setSoftWrap((value) => !value);
+  });
   const highlightedHtml = useMemo(
     () =>
       language !== "mermaid"
@@ -824,10 +857,14 @@ function MarkdownCodeBlock({
         : null,
     [language, codeText],
   );
-  const highlightedMarkup = useMemo(
-    () => (highlightedHtml === null ? null : { __html: highlightedHtml }),
-    [highlightedHtml],
-  );
+  const streaming = useContext(StreamingMarkdownContext);
+  const [mountedWhileStreaming] = useState(streaming);
+  const highlightedMarkup = useMemo(() => {
+    if (highlightedHtml === null) return null;
+    return mountedWhileStreaming
+      ? streamingCodeProps(highlightedHtml)
+      : { dangerouslySetInnerHTML: { __html: highlightedHtml } };
+  }, [highlightedHtml, mountedWhileStreaming]);
   if (language === "mermaid" && imagePolicy === "render") {
     return (
       <MarkdownMermaidDiagram
@@ -854,9 +891,7 @@ function MarkdownCodeBlock({
                   type="button"
                   aria-pressed={softWrap}
                   aria-label={LINE_WRAP_LABEL}
-                  onClick={() => {
-                    setSoftWrap((value) => !value);
-                  }}
+                  onClick={toggleWrap}
                   className={cn(
                     "inline-flex size-5 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground aria-pressed:text-foreground",
                     COARSE_POINTER_INLINE_ICON_ACTION_CLASS,
@@ -893,7 +928,7 @@ function MarkdownCodeBlock({
               "font-mono text-xs",
               language ? `language-${language}` : "",
             )}
-            dangerouslySetInnerHTML={highlightedMarkup}
+            {...highlightedMarkup}
             {...codeProps}
           />
         )}
@@ -914,10 +949,10 @@ function MarkdownCode({
   "data-code-fence-closed": codeFenceClosed,
   ...props
 }: MarkdownCodeRendererProps) {
-  const codeText =
-    typeof children === "string" ? children.replace(/\n$/, "") : "";
+  const rawCodeText = typeof children === "string" ? children : "";
   const language = getMarkdownCodeLanguage({ className: codeClassName });
-  const isBlock = isMarkdownCodeBlock({ codeText, language });
+  const isBlock = isMarkdownCodeBlock({ codeText: rawCodeText, language });
+  const codeText = rawCodeText.replace(/\n$/, "");
   if (isBlock) {
     const original = (
       <MarkdownCodeBlock
@@ -1099,8 +1134,8 @@ function MarkdownOrderedList({
   );
 }
 
-function MarkdownListItem({ children }: MarkdownListItemProps) {
-  return <li className="mb-1">{children}</li>;
+function MarkdownListItem({ children, className }: MarkdownListItemProps) {
+  return <li className={cn("mb-1", className)}>{children}</li>;
 }
 
 function MarkdownBlockquote({ children }: MarkdownBlockquoteProps) {

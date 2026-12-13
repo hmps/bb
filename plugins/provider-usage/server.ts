@@ -1,4 +1,11 @@
-import { definePlugin, type Context } from "@get-bb/plugin-sdk/next";
+import {
+  providers,
+  system,
+  hosts,
+  legacy,
+  definePlugin,
+  type Context,
+} from "@get-bb/plugin-sdk/next";
 import {
   normalizeUsageMeasurement,
   selectUsageResources,
@@ -157,9 +164,10 @@ function resourceProvider(
   };
 }
 
-export default definePlugin({ apply: providerUsagePlugin });
+const inject = { providers, hosts, legacy, system } as const;
+export default definePlugin({ inject, apply: providerUsagePlugin });
 
-function providerUsagePlugin(ctx: Context): void {
+function providerUsagePlugin(ctx: Context<typeof inject>): void {
   const bb = ctx.legacy;
   const inventories = new Map<string, SourceResult>();
   const measurements = new Map<
@@ -213,12 +221,12 @@ function providerUsagePlugin(ctx: Context): void {
     signal: AbortSignal,
   ): Promise<UsageSnapshot> => {
     const [hosts, sources, catalog, config] = await Promise.all([
-      bb.sdk.hosts
-        .list()
+      ctx.hosts
+        .list({ signal })
         .then((hosts) => hosts.filter((host) => host.type !== "ephemeral")),
       ctx.remote.discover(usageSource, "listResources", { signal }),
-      bb.sdk.providers.catalog().catch(() => []),
-      bb.sdk.system.config().catch(() => null),
+      ctx.providers.catalog().catch(() => []),
+      ctx.system.config({ signal }).catch(() => null),
     ]);
     const providers: ProviderMetadata[] = catalog.map(
       (entry) =>

@@ -497,7 +497,9 @@ export interface PluginService {
     argv: string[],
     ctx: PluginCliContext,
   ): Promise<PluginCliExecutionResult>;
-  listSkillRootContributions(): PluginSkillRootContribution[];
+  listSkillRootContributions(
+    scope?: "all" | "agent-configuration",
+  ): PluginSkillRootContribution[];
   listAgentTools(): PluginAgentToolContribution[];
   resolveAgentConfiguration(args: {
     context: Omit<PluginAgentConfigurationContext, "pluginMetadata">;
@@ -773,6 +775,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     buildQueuedMessageEventEmitter,
     emitThreadEvent,
     getStatus,
+    describeContext,
     handlerStats,
     handleUncaughtException,
     hungServices,
@@ -1274,6 +1277,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       const stats = handlerStats.get(row.id);
       const loadedPlugin = loaded.get(row.id);
       const cliRegistration = loadedPlugin?.handle.cli.registration;
+      const context = describeContext(row.id);
       const manifest =
         loadedPlugin?.manifest ?? identities.get(row.id)?.manifest;
       const catalogMetadata = catalogData.metadataByPluginId.get(row.id) ?? {
@@ -1304,6 +1308,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
         handlerStats: stats
           ? { ...stats }
           : { count: 0, totalMs: 0, maxMs: 0, errorCount: 0 },
+        ...(context ? { context } : {}),
         services: (loadedPlugin?.services ?? []).map((service) => ({
           name: service.record.name,
           state: service.state,
@@ -2622,15 +2627,21 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       );
     },
 
-    listSkillRootContributions() {
+    listSkillRootContributions(scope = "all") {
       return [...loaded.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
-        .flatMap(([pluginId, plugin]) =>
-          plugin.manifest.skillsRootPaths.map((rootPath) => ({
+        .flatMap(([pluginId, plugin]) => {
+          if (
+            scope === "agent-configuration" &&
+            plugin.handle.agentConfigurationProvider === null
+          ) {
+            return [];
+          }
+          return plugin.manifest.skillsRootPaths.map((rootPath) => ({
             pluginId,
             rootPath,
-          })),
-        );
+          }));
+        });
     },
 
     listAgentTools() {

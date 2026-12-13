@@ -1,13 +1,18 @@
-import {
-  readRetryDiagnostic,
-  retryDiagnosticContract,
-} from "./src/diagnostics.js";
+import { readRetryDiagnostic, decisions } from "./src/diagnostics.js";
 import {
   retryAvailabilityMethod,
-  retryAvailabilitySchema,
+  retryAvailabilityContract,
   type RetryAvailability,
 } from "./src/retry-contract.js";
-import { definePlugin } from "@get-bb/plugin-sdk/next";
+import {
+  threads,
+  cli,
+  logger,
+  storage,
+  settings,
+  definePlugin,
+  defineRemote,
+} from "@get-bb/plugin-sdk/next";
 import type {} from "./src/service-contract.js";
 import { registerProviderRetryCli } from "./src/cli.js";
 import {
@@ -17,6 +22,9 @@ import {
   type RetryDecision,
 } from "./src/retry-policy.js";
 
+const pool = defineRemote(retryAvailabilityContract, {
+  availability: retryAvailabilityMethod,
+});
 const MAXIMUM_WAIT_OPTIONS = ["6 hours", "24 hours", "No limit"] as const;
 
 function maximumWaitMs(value: string): number | null {
@@ -35,8 +43,8 @@ function maximumWaitMs(value: string): number | null {
 }
 
 export default definePlugin({
+  inject: { threads, cli, logger, storage, settings },
   async apply(ctx) {
-    const bb = ctx.legacy;
     const settings = ctx.settings.define({
       maximumWait: {
         type: "select",
@@ -53,34 +61,22 @@ export default definePlugin({
       maximumWait = maximumWaitMs(next.maximumWait);
     });
 
-    const getDecision = (threadId: string) => readRetryDiagnostic(bb, threadId);
-    ctx.provide("provider-retry:decisions", { getDecision });
-    bb.rpc.register(
-      retryDiagnosticContract,
-      {
-        "decision.get": ({ threadId }) => getDecision(threadId),
-      },
-      {
-        experimental_discoverable: true,
-        experimental_description:
-          "The last automatic retry decision for a thread, recorded after a scheduled retry is queued. A plugin that re-runs failed work waits for the decision on its failed request before re-running it.",
-      },
-    );
+    const getDecision = (threadId: string) =>
+      readRetryDiagnostic(ctx.storage.kv, threadId);
+    ctx.provide(decisions, {
+      getDecision,
+      read: ({ threadId }) => getDecision(threadId),
+    });
     ctx.on("turn.failed", async (event) => {
       let availability: RetryAvailability = { kind: "not-routed" };
       if (isRateLimitFailure(event)) {
-        const sources = await bb.sdk.plugins.experimental_discoverRpc({
-          method: retryAvailabilityMethod,
-        });
+        const sources = await ctx.remote.discover(pool, "availability");
         for (const source of sources) {
           try {
-            const result = await bb.sdk.plugins.callRpc({
-              pluginId: source.pluginId,
-              method: retryAvailabilityMethod,
-              input: { threadId: event.threadId, requestId: event.requestId },
-              outputSchema: retryAvailabilitySchema,
-              signal: AbortSignal.timeout(5_000),
-            });
+            const result = await source.availability(
+              { threadId: event.threadId, requestId: event.requestId },
+              { signal: AbortSignal.timeout(5_000) },
+            );
             if (result.kind !== "not-routed") {
               availability = result;
               break;
@@ -117,8 +113,7 @@ export default definePlugin({
         );
         return;
       }
-      await bb.sdk.threads.retry({
-        threadId: event.threadId,
+      await ctx.threads.byId(event.threadId).retry({
         turnRequestId: event.requestId,
         sendAt: decision.sendAt,
         reason: decision.reason,
@@ -126,6 +121,6 @@ export default definePlugin({
       await recordDecision();
     });
 
-    registerProviderRetryCli(bb);
+    registerProviderRetryCli(ctx.cli, ctx.threads.queue, getDecision);
   },
 });

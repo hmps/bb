@@ -1,8 +1,15 @@
+import {
+  defineAppPlugin,
+  system,
+  hosts,
+  providers,
+  slots,
+} from "@get-bb/plugin-sdk/next";
+import { composer, navigate, navigation } from "@get-bb/plugin-sdk/next/app";
 import { Button } from "@bb/shared-ui/button";
 import { PROJECT_LIST_ACTION_BUTTON_CLASS } from "@bb/shared-ui/sidebar-row-classes";
 import { cn } from "@bb/shared-ui/lib/utils";
 import {
-  definePluginApp,
   experimental_lazy,
   UrlLink,
   type PluginNavPanelProps,
@@ -54,14 +61,17 @@ function SkillsSidebar({ subPath }: PluginNavPanelProps) {
   );
 }
 
-export default definePluginApp((app) => {
-  app.slots.navPanel({
-    id: "library",
-    path: PANEL_PATH,
-    title: "Skills",
-    icon: "Zap",
-    component: SkillsPanel,
-    experimental_usePageTitle: useSkillsPageTitle,
-    experimental_sidebar: SkillsSidebar,
-  });
+export default defineAppPlugin({
+  inject: { system, hosts, providers, slots, composer, navigation: navigate },
+  apply(ctx) {
+    ctx.slots.register(navigation, {
+      id: "library",
+      path: PANEL_PATH,
+      title: "Skills",
+      icon: "Zap",
+      component: SkillsPanel,
+      usePageTitle: useSkillsPageTitle,
+      sidebar: SkillsSidebar,
+    });
+  },
 });

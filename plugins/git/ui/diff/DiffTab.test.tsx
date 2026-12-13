@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { threadContext } from "../test-thread-context.js";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -17,7 +18,10 @@ import {
   makeThreadWithRuntime,
 } from "@bb/test-helpers/domain-fixtures";
 import type { JsonValue } from "@get-bb/plugin-sdk";
-import { makeWorkspaceStatus } from "../../testing.js";
+import {
+  makeWorkspaceStatus,
+  makeWorkspaceWorkingTree,
+} from "../../testing.js";
 import { gitRpcContract } from "../../rpc-contract.js";
 import type { GitStatusRow } from "../../contract.js";
 import { makeDiffFileEntry } from "./diff-file-fixtures.js";
@@ -77,26 +81,24 @@ function statusRows(row: GitStatusRow) {
     Object.fromEntries(keys.map((key) => [key, row]));
 }
 
-const SDK = {
-  environments: { get: async () => ({ path: "/work/env-1" }) },
-};
+const DETAILS = { path: "/work/env-1", hostId: "host-1" };
 
 function renderTab(
   rpc: Partial<PluginRpcTestHandlers<typeof gitRpcContract>> = {},
   options: {
     environmentId?: string;
-    sdk?: {
-      environments: {
-        get: () => Promise<{ path: string | null; hostId?: string }>;
-      };
-    };
+    details?: typeof DETAILS;
     canOpenFileExternally?: (target: ExperimentalLiveFileTarget) => boolean;
     experimental_copyToClipboard?: (args: { text: string }) => Promise<boolean>;
     experimental_fixedTabTarget?: { tabId: string; target: JsonValue };
     tabVisible?: boolean;
   } = {},
 ) {
-  const { environmentId = "env-1", sdk = SDK, ...slotOptions } = options;
+  const {
+    environmentId = "env-1",
+    details = DETAILS,
+    ...slotOptions
+  } = options;
   return renderSlot(
     { component: DiffTab },
     { ...PROPS, environment: { id: environmentId } },
@@ -104,7 +106,7 @@ function renderTab(
       rpc: { ...RPC, ...rpc } as PluginRpcTestHandlers<typeof gitRpcContract>,
       experimental_rpcContract: gitRpcContract,
       pluginId: "bb--git",
-      sdk: sdk as never,
+      appContext: threadContext({}, details),
       ...slotOptions,
     },
   );
@@ -154,6 +156,7 @@ describe("useDiffTabVisible", () => {
         >,
         experimental_rpcContract: gitRpcContract,
         pluginId: "bb--git",
+        appContext: threadContext(),
       },
     );
     await waitFor(() =>
@@ -221,8 +224,8 @@ function serverThreadOptions(
     rpc: { ...RPC, ...rpc } as PluginRpcTestHandlers<typeof gitRpcContract>,
     experimental_rpcContract: gitRpcContract,
     pluginId: "bb--git",
-    sdk: SDK as never,
-    threads: serverThread(workEnvironmentIds),
+
+    appContext: threadContext(serverThread(workEnvironmentIds)),
     environments: worktrees(),
   };
 }
@@ -352,6 +355,50 @@ describe("a thread that runs in no environment", () => {
 });
 
 describe("DiffTab", () => {
+  it("starts at the first file when switching from all to uncommitted changes", async () => {
+    renderTab({
+      status: statusRows({
+        outcome: "available",
+        workspace: makeWorkspaceStatus({
+          workingTree: makeWorkspaceWorkingTree({
+            fileCount: 1,
+            hasUncommittedChanges: true,
+            state: "dirty_uncommitted",
+          }),
+        }),
+      }),
+      files: ({ target }) => ({
+        outcome: "available",
+        files: (target.type === "all" ? ["a.ts", "b.ts"] : ["a.ts"]).map(
+          (path) => makeDiffFileEntry({ path, loadMode: "on_demand" }),
+        ),
+        truncated: false,
+        shortstat: "",
+        mergeBaseRef: null,
+        initialPatches: [],
+        repos: [],
+      }),
+    });
+    const viewport = () => {
+      const toggle = screen.getByRole("button", { name: "Collapse a.ts" });
+      const element = toggle.closest(".overflow-y-auto");
+      if (!element) throw new Error("Missing diff scroll container");
+      return element;
+    };
+    const committed = await screen.findByRole("button", {
+      name: "Collapse b.ts",
+    });
+    viewport().scrollTop = 400;
+    fireEvent.keyDown(screen.getByRole("button", { name: "All changes" }), {
+      key: "Enter",
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Uncommitted changes" }),
+    );
+    await waitFor(() => expect(committed.isConnected).toBe(false));
+    expect(viewport().scrollTop).toBe(0);
+  });
+
   it("shows the status failure and retries the status read", async () => {
     const rendered = renderTab(
       {
@@ -542,14 +589,7 @@ describe("DiffTab", () => {
         },
         {
           environmentId: "env-sub",
-          sdk: {
-            environments: {
-              get: async () => ({
-                path: "/work/app/frontend",
-                hostId: "host-1",
-              }),
-            },
-          },
+          details: { path: "/work/app/frontend", hostId: "host-1" },
           experimental_copyToClipboard: async ({ text }) => {
             copiedPaths.push(text);
             return true;

@@ -22,6 +22,8 @@ To find where a plugin can extend the app, open the Plugin Guide in bb or
 at https://getbb.app/plugin-guide.
 
 Use bb plugin new <name> for a new plugin. The scaffold includes frontend files.
+Use bb plugin new <name> --next to opt in to server and app Context.
+Declare core dependencies in inject. The legacy token is opt-in per entry.
 Remove `bb.app` and those files when the plugin is headless.
 
 New public Plugin SDK surfaces use the experimental\_ prefix except on
@@ -35,7 +37,8 @@ the API inventory in the same change.
 
 - Read references/quickstart.md for the first plugin, manifest fields,
   branding, plugin ids, builds, installs, and dependencies.
-- Read references/distribution.md for exact API lookup, updates, Git or npm
+- Read references/distribution.md for per-entry Next migration, doctor, graph,
+  exact API lookup, updates, Git or npm
   release, multi-plugin repositories, getting listed on the public
   marketplace, custom marketplaces, and store text.
 
@@ -45,7 +48,11 @@ the API inventory in the same change.
   covers each `bb.*` member), logging, settings, storage, server information,
   and host entries.
 - Read references/backend-context.md for the opt-in `/next` server and host
-  Context APIs, services, effects and typed remote calls.
+  Context APIs, thread handles, event streams and queue actions, background workers, cron schedules, service declarations,
+  effects and typed remote namespaces.
+- Read references/resources.md for injected machine and workspace resources.
+- Read references/client-context.md for React Context hooks, app services, live remote snapshots,
+  subscriptions and server invalidation.
 - Read references/backend-sdk.md for the `bb.sdk` area map, threads, plugin
   metadata, files, terminals, attachments, calls to another plugin's RPC, and
   thread files with the `thread.delete_finalize` hook.

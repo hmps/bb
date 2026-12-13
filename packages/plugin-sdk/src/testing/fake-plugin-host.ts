@@ -1,3 +1,5 @@
+import { testProducts } from "../injection.js";
+import { createProducts } from "../internal/thread-service.js";
 import { experimental_PluginRpcCallError } from "../rpc-contract.js";
 import {
   rpcInvalidationTags,
@@ -50,13 +52,12 @@ import {
   registerSettingDescriptors,
   runPluginStorageMigrations,
   undeclaredIconProblem,
-  validateBackgroundServiceRegistration,
+  createBackgroundRegistrar,
   validatePluginAiServiceDeclaration,
   validatePluginProviderDeclaration,
   validatePluginProviderEnvEntries,
   validateProviderEnvContribution,
   validateRpcValue,
-  validateScheduleRegistration,
   validateSettingsUpdate,
   type NormalizedPluginProviderDeclaration,
 } from "../internal/host-policy.js";
@@ -75,7 +76,6 @@ import type {
   PluginRowPresentation,
   PluginAgentToolResult,
   PluginAgents,
-  PluginBackground,
   PluginCli,
   PluginCliCommandInfo,
   PluginCliContext,
@@ -1022,28 +1022,14 @@ function createFakePluginHostInternal(
   // --- background ---
   const services: FakeServiceRecord[] = [];
   const schedules: FakeScheduleRecord[] = [];
-  const background: PluginBackground = {
-    service(name, service) {
-      assertLive();
-      services.push(
-        validateBackgroundServiceRegistration(name, service, services),
-      );
+  const background = createBackgroundRegistrar(
+    assertLive,
+    services,
+    schedules,
+    (expression) => {
+      CronExpressionParser.parse(expression);
     },
-    schedule(name, cron, fn) {
-      assertLive();
-      schedules.push(
-        validateScheduleRegistration(
-          name,
-          cron,
-          fn,
-          schedules,
-          (expression) => {
-            CronExpressionParser.parse(expression);
-          },
-        ),
-      );
-    },
-  };
+  );
 
   // --- cli ---
   const cliRecord: { registration: FakeCliRecord | null } = {
@@ -1435,7 +1421,10 @@ function createFakePluginHostInternal(
         if (!pending) return;
         clearTimeout(pending.timer);
         pendingInteractions.delete(id);
-        resolve({ outcome: "cancelled", reason: "request-aborted" });
+        resolve({
+          outcome: "cancelled",
+          reason: disposed ? "plugin-disposed" : "request-aborted",
+        });
       };
       requestOptions?.signal?.addEventListener("abort", settleAborted, {
         once: true,
@@ -1797,6 +1786,14 @@ function createFakePluginHostInternal(
   };
 
   const hostLifetime = new AbortController();
+  Object.defineProperty(bb, testProducts, {
+    value: createProducts(
+      () => sdk,
+      threadEventHandlers["experimental_thread.events"],
+      { agents, providers, ui },
+    ).bind(hostLifetime.signal),
+  });
+
   async function disposeHost(cleanupStorage: boolean): Promise<void> {
     if (disposed) return;
     disposed = true;

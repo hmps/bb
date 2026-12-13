@@ -12,7 +12,7 @@ import {
 import { createScriptRunScope } from "./script-runner.js";
 import { testFactory } from "@get-bb/plugin-sdk/next";
 import entry from "./server.js";
-import { createAutomationService } from "./service.js";
+import { createTestService as createAutomationService } from "./test-service.js";
 import {
   automationListResponseSchema,
   automationsOverviewResponseSchema,
@@ -1552,6 +1552,14 @@ describe("automations server plugin harness", () => {
     expect(fullResult.exitCode).toBe(1);
 
     const service = createAutomationService({
+      threads: {
+        byId() {
+          throw new Error("Unexpected thread lookup");
+        },
+        spawn() {
+          throw new Error("Unexpected thread creation");
+        },
+      },
       bb: host.bb as never,
       db: host.bb.storage.database(),
       pluginDataDir: "/tmp/bb-automations-test",

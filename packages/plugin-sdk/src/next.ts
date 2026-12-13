@@ -1,4 +1,163 @@
-import { createRemote, type Remote } from "./remote.js";
+import type { Agents } from "./agents.js";
+export type {
+  Agents,
+  AgentTool,
+  AgentToolSource,
+  AgentMcpServer,
+  AgentCall,
+  AgentToolResult,
+  AgentSession,
+  AgentConfiguration,
+} from "./agents.js";
+export type {
+  Navigation,
+  Composer,
+  ComposeOptions,
+  LiveFileTarget,
+  FilePreviewOptions,
+} from "./surface.js";
+import type { Providers } from "./providers.js";
+export type {
+  Providers,
+  Provider,
+  ProviderState,
+  ProviderRoute,
+  ProviderModelsOptions,
+  AppProviders,
+  AppProvider,
+  AppProviderModelsOptions,
+  AppProviderRoute,
+  ProviderDeclaration,
+} from "./providers.js";
+export type { Sidebar, Dialogs, AppSidebar, AppDialogs } from "./sidebar.js";
+import type { Workspace } from "./workspace.js";
+export type {
+  Workspace,
+  WorkspaceThread,
+  AppWorkspace,
+  AppWorkspaceThread,
+  WorkspaceSnapshot,
+} from "./workspace.js";
+import type { Files } from "./files.js";
+export type { Files, HostFiles } from "./files.js";
+import type { Terminals } from "./terminals.js";
+export type {
+  Terminals,
+  Terminal,
+  CreatedTerminal,
+  AppTerminal,
+  AppTerminals,
+} from "./terminals.js";
+import type { System } from "./system.js";
+export type { System, AppSystem } from "./system.js";
+import type { Preferences } from "./preferences.js";
+export type { Preferences, AppPreferences } from "./preferences.js";
+import { setupEffect } from "./effects.js";
+import type { Projects, Environments, Hosts } from "./resources.js";
+export type {
+  Hosts,
+  Host,
+  HostChange,
+  Projects,
+  Project,
+  AppProjects,
+  Environments,
+  Environment,
+  AppEnvironments,
+  AppHosts,
+  AppResource,
+  ResourceSnapshot,
+} from "./resources.js";
+import type { Threads } from "./threads.js";
+export type {
+  Threads,
+  Thread,
+  CreatedThread,
+  ThreadInput,
+  SendOptions,
+  ThreadQueue,
+  QueueRow,
+  QueueTarget,
+  QueueSendMode,
+  RetryOptions,
+} from "./threads.js";
+import { bindBackground, type Background } from "./background.js";
+export type { Background, BackgroundRun } from "./background.js";
+import {
+  bind,
+  preferences,
+  system,
+  terminals,
+  files,
+  workspace,
+  providers,
+  agents,
+  projects,
+  environments,
+  hosts,
+  threads,
+  testProducts,
+  background,
+  legacy,
+  storage,
+  logger,
+  settings,
+  cli,
+} from "./injection.js";
+export {
+  legacy,
+  logger,
+  storage,
+  settings,
+  cli,
+  background,
+  threads,
+  hosts,
+  environments,
+  projects,
+  agents,
+  providers,
+  workspace,
+  files,
+  terminals,
+  system,
+  preferences,
+  slots,
+  paths,
+} from "./injection.js";
+import {
+  mountServices,
+  streamTag,
+  type StreamKey,
+  projectService,
+  type Clients,
+  type Namespaces,
+  type ServiceDefinition,
+  type ServiceImplementation,
+  type ServiceInstance,
+  type Publication,
+} from "./service.js";
+export {
+  defineService,
+  stream,
+  local,
+  remote,
+  type ServiceDefinition,
+  type ServiceImplementation,
+  type ServiceInstance,
+  type ServiceCall,
+  type ServiceClient,
+} from "./service.js";
+export {
+  defineClientService,
+  type ClientService,
+  type AppThread,
+  type AppThreads,
+  type ThreadSnapshot,
+  type Observable,
+  type StreamSnapshot,
+} from "./client.js";
+import { createRemote, serverTransport, type Remote } from "./remote.js";
 export {
   defineAppPlugin,
   type AppContext,
@@ -24,7 +183,9 @@ import type {
 export interface Services {}
 
 type ServiceKey = keyof Services & `${string}:${string}`;
-type Imports = Readonly<Record<string, ServiceKey>>;
+type Imports = Readonly<
+  Record<string, ServiceKey | ServiceDefinition | keyof ServerServices>
+>;
 type Cleanup = () => void | Promise<void>;
 
 /** Local services are records of asynchronous methods, never the provider's bound API. */
@@ -33,34 +194,32 @@ type Methods<T> = { [K in keyof T]: (...args: never[]) => Promise<unknown> };
 type PlainName<K> = K extends `experimental_${infer Name}` ? Name : K;
 type Plain<T> = { [K in keyof T as PlainName<K>]: T[K] };
 type Renamed<K extends string> = {
-  [P in Extract<K, `experimental_${string}`> as PlainName<P>]: P;
+  [P in Extract<K, `experimental_${string}`> as PlainName<P>]: true;
 };
 
 const events: Renamed<PluginThreadEventName> = {
-  "environment.removed": "experimental_environment.removed",
-  "thread.events": "experimental_thread.events",
-  "thread.parentChanged": "experimental_thread.parentChanged",
-  "thread.read": "experimental_thread.read",
-  "terminal.input": "experimental_terminal.input",
-  "host.deleted": "experimental_host.deleted",
-  "thread.settled": "experimental_thread.settled",
+  "environment.removed": true,
+  "thread.events": true,
+  "thread.parentChanged": true,
+  "thread.read": true,
+  "terminal.input": true,
+  "host.deleted": true,
+  "thread.settled": true,
 };
 type EventName = PlainName<PluginThreadEventName>;
 type LegacyEvent<E extends EventName> = E extends keyof typeof events
-  ? (typeof events)[E]
+  ? `experimental_${E}`
   : E;
 
-function legacyEvent<E extends EventName>(event: E): LegacyEvent<E> {
-  return (
-    event in events ? events[event as keyof typeof events] : event
-  ) as LegacyEvent<E>;
+function legacyName(table: object, key: string) {
+  return Object.hasOwn(table, key) ? `experimental_${key}` : key;
 }
 
 type DescriptorKeys<T> = T extends unknown ? keyof T : never;
 const fields: Renamed<DescriptorKeys<PluginSettingDescriptor>> = {
-  multiline: "experimental_multiline",
-  schema: "experimental_schema",
-  optionLabels: "experimental_optionLabels",
+  multiline: true,
+  schema: true,
+  optionLabels: true,
 };
 type Descriptors = Record<string, Plain<PluginSettingDescriptor>>;
 
@@ -73,9 +232,7 @@ function defineSettings<D extends Descriptors>(
       key,
       Object.fromEntries(
         Object.entries(descriptor).map(([name, value]) => [
-          Object.hasOwn(fields, name)
-            ? fields[name as keyof typeof fields]
-            : name,
+          legacyName(fields, name),
           value,
         ]),
       ),
@@ -89,101 +246,189 @@ function defineSettings<D extends Descriptors>(
   };
 }
 
-export interface Context {
-  readonly signal: AbortSignal;
-  readonly remote: Remote;
-  readonly logger: BbPluginApi["log"];
-  readonly settings: {
+interface Products {
+  readonly "@bb/machineEnvironment": import("./next-system.js").MachineEnvironment;
+  readonly "@bb/aiServices": import("./next-system.js").AiServices;
+  readonly "@bb/platform": import("./next-system.js").Platform;
+  readonly "@bb/systemSettings": import("./next-system.js").SystemSettings;
+  readonly [preferences]: Preferences;
+  readonly [system]: System;
+  readonly [terminals]: Terminals;
+  readonly [files]: Files;
+  readonly "@bb/mentions": import("./mentions.js").Mentions;
+  readonly "@bb/interactions": import("./interactions.js").Interactions;
+  readonly "@bb/sidebar": import("./sidebar.js").Sidebar;
+  readonly "@bb/dialogs": import("./sidebar.js").Dialogs;
+  readonly [workspace]: Workspace;
+  readonly [providers]: Providers;
+  readonly [agents]: Agents;
+  readonly [projects]: Projects;
+  readonly [environments]: Environments;
+  readonly [hosts]: Hosts;
+  readonly [threads]: Threads;
+}
+type ServerServices = Products & Capabilities;
+interface Capabilities {
+  readonly [logger]: BbPluginApi["log"];
+  readonly [settings]: {
     define<D extends Descriptors>(
       descriptors: D,
     ): Plain<PluginSettingsHandle<D>>;
   };
-  readonly storage: Plain<BbPluginApi["storage"]>;
+  readonly [storage]: Plain<BbPluginApi["storage"]>;
   /** Entry-only escape hatch for APIs not yet migrated. */
-  readonly legacy: BbPluginApi;
+  readonly [legacy]: BbPluginApi;
+  readonly [cli]: BbPluginApi["cli"];
+  readonly [background]: Background;
+}
+
+/** Framework primitives plus exactly the services declared by this entry. */
+export type Context<I extends Imports = {}> = ServerContext & Injected<I>;
+interface ServerContext {
+  readonly signal: AbortSignal;
+  readonly remote: Remote;
   on<E extends EventName>(
     event: E,
     handler: PluginThreadEventHandler<LegacyEvent<E>>,
   ): void;
   /** Synchronous setup; return cleanup for failed activation, replacement, disable or shutdown. */
   effect(setup: () => Cleanup): void;
+  /** Refresh subscribed clients after the authoritative state changes, including CLI writes. */
+  invalidate<S extends ServiceDefinition>(
+    service: S,
+    method: StreamKey<S>,
+  ): void;
+  provide<S extends ServiceDefinition>(
+    service: S,
+    implementation: ServiceImplementation<NoInfer<S>>,
+  ): void;
   provide<K extends ServiceKey>(
     key: K,
     methods: Services[K] & Methods<Services[K]>,
   ): void;
   /** Look up an optional service at point of use, not once at activation. */
+  get<S extends ServiceDefinition>(service: S): ServiceInstance<S> | undefined;
   get<K extends ServiceKey>(key: K): Services[K] | undefined;
 }
 
 interface Binding {
+  products?: Products | undefined;
   signal: AbortSignal;
   get(key: string): unknown;
   provide(key: string, methods: object): void;
+  publish?(key: string, methods: object, publication: Publication): void;
 }
 
 interface Definition {
   readonly apiVersion: "context-preview.1";
-  readonly inject: Imports;
+  readonly inject: Readonly<Record<string, string>>;
   apply(bb: BbPluginApi, binding: Binding): void | Promise<void>;
 }
 
 type Injected<I extends Imports> = {
-  readonly [K in keyof I]: Services[I[K]];
+  readonly [K in keyof I]: I[K] extends ServiceDefinition
+    ? ServiceInstance<I[K]>
+    : I[K] extends keyof ServerServices
+      ? ServerServices[I[K]]
+      : I[K] extends ServiceKey
+        ? Services[I[K]]
+        : never;
 };
 
 /** Opt a server entry into the context preview. Required services are bound by alias. */
-export function definePlugin<const I extends Imports = {}>(options: {
+export function definePlugin<
+  const I extends Imports = {},
+  const R extends Namespaces = {},
+>(options: {
   inject?: I;
-  apply(ctx: Context & Injected<I>): void | Promise<void>;
+  remotes?: R;
+  apply(
+    ctx: Context<I> & { readonly remote: Remote & Clients<R> },
+  ): void | Promise<void>;
 }): Definition {
-  const inject = Object.freeze({ ...options.inject });
+  const inject = Object.freeze(
+    Object.fromEntries(
+      Object.entries(options.inject ?? {}).map(([alias, key]) => [
+        alias,
+        typeof key === "string" ? key : key.key,
+      ]),
+    ),
+  );
   return Object.freeze({
     apiVersion: "context-preview.1",
     inject,
-    apply(bb: BbPluginApi, binding: Binding) {
+    async apply(bb: BbPluginApi, binding: Binding) {
+      let registering = true;
       const { signal } = binding;
-      function assertLive() {
-        signal.throwIfAborted();
-      }
+      const published = new Map<string, ServiceDefinition>();
       const ctx: Context = {
         signal,
-        logger: bb.log,
-        remote: createRemote(bb, signal),
-        storage: {
-          kv: bb.storage.kv,
-          database: () => bb.storage.database(),
-          migrate: (db, statements) => bb.storage.migrate(db, statements),
-          directory: () => bb.storage.experimental_directory(),
-        },
-        settings: { define: (descriptors) => defineSettings(bb, descriptors) },
-        legacy: bb,
+        remote: Object.freeze({
+          ...createRemote(bb, signal),
+          ...mountServices(options.remotes, serverTransport(bb, signal)),
+        }),
         on(event, handler) {
-          assertLive();
-          bb.events.on(legacyEvent(event), handler);
+          signal.throwIfAborted();
+          bb.events.on(
+            legacyName(events, event) as LegacyEvent<typeof event>,
+            handler,
+          );
         },
         effect(setup) {
-          assertLive();
-          const cleanup = setup();
-          if (typeof cleanup !== "function")
-            throw new TypeError("effect must return a cleanup function");
-          bb.onDispose(cleanup);
+          bb.onDispose(setupEffect(signal, setup));
         },
-        provide(key, methods) {
-          assertLive();
-          binding.provide(key, methods);
+        invalidate(service, method) {
+          signal.throwIfAborted();
+          const member = published.get(service.key)?.methods[method];
+          if (member?.kind !== "remote" || !member.live)
+            throw new Error("Expected an owned stream");
+          bb.rpc.experimental_invalidate([
+            streamTag(service.key, method, member),
+          ]);
         },
-        get<K extends ServiceKey>(key: K) {
-          assertLive();
-          return binding.get(key) as Services[K] | undefined;
+        provide(key: ServiceKey | ServiceDefinition, methods: object) {
+          signal.throwIfAborted();
+          if (typeof key === "string") return binding.provide(key, methods);
+          if (!binding.publish)
+            throw new Error("Requires bb Plugin SDK >=0.6.269");
+          const { methods: local, publication } = projectService(key, methods);
+          binding.publish(key.key, local, publication);
+          published.set(key.key, key);
+        },
+        get: ((key: ServiceKey | ServiceDefinition) => {
+          signal.throwIfAborted();
+          return binding.get(typeof key === "string" ? key : key.key);
+        }) as Context["get"],
+      };
+      const services: Capabilities & Partial<Products> = {
+        ...binding.products,
+        [legacy]: bb,
+        get [background]() {
+          return bindBackground(bb.background, signal, () => registering);
+        },
+        [logger]: bb.log,
+        [cli]: bb.cli,
+        get [storage](): ServerServices[typeof storage] {
+          return {
+            kv: bb.storage.kv,
+            database: () => bb.storage.database(),
+            migrate: (db, statements) => bb.storage.migrate(db, statements),
+            directory: () => bb.storage.experimental_directory(),
+          };
+        },
+        [settings]: {
+          define: (descriptors) => defineSettings(bb, descriptors),
         },
       };
-      for (const [alias, key] of Object.entries(inject)) {
-        if (alias in ctx) throw new Error("Reserved Context alias: " + alias);
-        const value = binding.get(key);
-        if (value === undefined) throw new Error("Missing service: " + key);
-        Object.defineProperty(ctx, alias, { value, enumerable: true });
+      try {
+        await options.apply(
+          bind(ctx, inject, services, binding.get) as Context<I> & {
+            readonly remote: Remote & Clients<R>;
+          },
+        );
+      } finally {
+        registering = false;
       }
-      return options.apply(ctx as Context & Injected<I>);
     },
   });
 }
@@ -191,19 +436,42 @@ export function definePlugin<const I extends Imports = {}>(options: {
 /** Run with createFakePluginHost; supply test doubles for required or optional services. */
 export function testFactory(
   entry: Definition,
-  services: Partial<Services> = {},
+  services: Partial<Services> &
+    Readonly<Record<string, object | undefined>> = {},
 ) {
   return async (bb: BbPluginApi) => {
     const controller = new AbortController();
-    bb.onDispose(() => controller.abort());
+    const abort = () => controller.abort();
+    bb.onDispose(abort);
     const provided = new Map<string, object>();
+    function check(key: string) {
+      if (provided.has(key)) throw new Error("Duplicate service: " + key);
+    }
     await entry.apply(bb, {
+      products: (bb as BbPluginApi & { [testProducts]?: Products })[
+        testProducts
+      ],
       signal: controller.signal,
       get: (key) => provided.get(key) ?? services[key as ServiceKey],
+      publish(key, methods, { contract, handlers, options }) {
+        if (key.split(":")[0] !== bb.pluginId)
+          throw new Error("Service of another plugin: " + key);
+        check(key);
+        const local = Object.fromEntries(
+          Object.entries(methods).map(([name, fn]) => [
+            name,
+            fn.bind(undefined, controller.signal),
+          ]),
+        );
+        if (Object.keys(contract).length)
+          bb.rpc.register(contract, handlers, options);
+        provided.set(key, Object.freeze(local));
+      },
       provide: (key, value) => {
-        if (provided.has(key)) throw new Error("Duplicate service: " + key);
+        check(key);
         provided.set(key, value);
       },
     });
+    if (!controller.signal.aborted) bb.onDispose(abort);
   };
 }

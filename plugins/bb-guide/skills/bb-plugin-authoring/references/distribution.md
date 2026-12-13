@@ -1,5 +1,80 @@
 # Exact API lookup and distribution
 
+## Migrating one entry to Next
+
+1. Start with a working build. If the plugin vendors declarations, run
+   `bb plugin migrate` and review the diff. This changes packaging, not
+   entry style. For a new project, `bb plugin new hello --next` opts both
+   the server and app into Context; omitting the flag keeps legacy defaults.
+2. Pick one entry. Use `definePlugin` on the server, `defineHostPlugin` for
+   a worker or `defineAppPlugin` in the app. See backend-context.md and
+   frontend-registration.md. Keep the other entries unchanged. Keep RPC
+   method names and stored data compatible. Test server definitions with
+   `testFactory(entry)` and the usual fake host; use `loadPluginApp` for UI.
+3. Run `bb plugin doctor --json` from the plugin root. It reads declared
+   entries and follows relative source imports without loading the plugin.
+   Value imports of `@get-bb/plugin-sdk/next` require the SDK in
+   `dependencies`, not just `devDependencies`. Local builds can use installed `workspace:*` or
+   `file:` packages; neither is a release pin. Type-only imports need no runtime package.
+4. Run `bb plugin types`, inspect the package.json diff, reinstall and
+   commit the lockfile. This updates the pin and raises a missing or low
+   `engines.bbPluginSdk` floor to the detected minimum, never lowers it.
+   The baseline is 0.6.263, `defineRemote` needs 0.6.264,
+   `defineHostPlugin` 0.6.265, `defineAppPlugin` 0.6.266 and declared
+   services (`defineService`, `local`, `remote`, `remotes`) 0.6.269.
+   Live snapshots and client services (`stream`, `defineClientService`)
+   require 0.6.271. Core tokens (`logger`, `cli`, `storage`, `settings`,
+   `paths`, `slots`, `legacy`) require 0.6.272. `/next/app` and `/next/react`
+   require 0.6.273. The server token `background` requires 0.6.274.
+   The current `threads` token requires 0.6.276 for handles; existing bundled
+   retry and workspace queue clients still work on 0.6.275. App entries
+   injecting `threads` require 0.6.277 for observable thread snapshots.
+   AI services and machine configuration requires 0.6.304 or later.
+   Platform operations requires 0.6.303 or later.
+   System settings commands requires 0.6.302 or later.
+   Shared UI preferences requires 0.6.301 or later.
+   Observable system configuration requires 0.6.300 or later.
+   System reads requires 0.6.299 or later.
+   File openers and terminal navigation requires 0.6.298 or later.
+   Terminal observation requires 0.6.297 or later.
+   Terminal sessions requires 0.6.296 or later.
+   File edits and previews requires 0.6.295 or later.
+   File reads requires 0.6.294 or later.
+   Question renderers and mentions requires 0.6.293 or later.
+   Typed interaction requests requires 0.6.292 or later.
+   Sidebar and native folders requires 0.6.291 or later.
+   Workspace panes and tabs requires 0.6.290 or later.
+   Composer commands requires 0.6.289 or later.
+   App navigation requires 0.6.288 or later.
+   App entries injecting `providers` require 0.6.287. Server discovery starts
+   at 0.6.285; provider registration and environment contributions need 0.6.286.
+   Agent configuration and instructions require 0.6.282; use 0.6.283 for
+   `agents.tool` and 0.6.284 for `agents.toolSource` or `agents.mcpServers`.
+   Doctor checks imported helpers, not each method on a service. Set the
+   manifest minimum to the newest member you actually use.
+   Server and app entries importing `projects` require 0.6.281 or later.
+   Server and app entries importing `environments` require 0.6.280 or later.
+   Server and app entries importing `hosts` require 0.6.279 or later.
+   When upgrading sources,
+   declare every needed token in `inject` before rebuilding. This is a
+   lower bound. Review namespace imports, path aliases, computed imports,
+   indirect calls and unscanned dependencies yourself. For example,
+   `ctx.remote.host` requires 0.6.265 even without a host entry.
+5. Run `bb plugin types --check`, typecheck and test, then run
+   `bb plugin build`. Build and `bb plugin publish --check` reject low
+   floors or misplaced pins for detected Next imports. Test a clean copy
+   outside the workspace with the same SDK version before releasing.
+   The CLI checks declarations, not whether that version is on npm.
+6. Install or reload. `bb plugin graph --json` shows live server entries,
+   not a prediction from source. In the SDK use
+   `(await bb.sdk.plugins.list()).plugins` and read each optional
+   `context` (SDK 0.6.267). A waiting entry has no published services:
+   check `missing` against providers' `provides`, then enable or reload
+   the provider. Only required injections appear in `requires`; optional
+   lookups, remote RPC and app slots do not. `bb plugin graph --legacy`
+   filters to explicit `@bb/legacy` dependencies. Older servers, disabled and
+   legacy entries omit the snapshot. Use `bb plugin list` for errors.
+
 ## Looking up the exact API
 
 This skill is a guide, not the contract. For an exact signature or a symbol it
@@ -14,12 +89,10 @@ does not cover:
    imports an SDK subpath that the build bundles from the plugin's own
    install (see the host-entry dependency rule in backend-foundation.md);
    then it goes in `dependencies`, because Git installs omit dev
-   dependencies. For an older plugin that still vendors `types/*.d.ts` it
-   rewrites those declarations instead. `--check` compares declared files
-   and package pins without writing, and fails when the SDK is in the wrong
-   field. Build
-   and dev refresh vendored declarations and warn about stale package pins;
-   they do not repin installed packages or lockfiles.
+   dependencies. For an older plugin that still vendors `types/*.d.ts`,
+   run `bb plugin migrate` first. `types --check` reports pending changes
+   without writing. Build and dev warn about stale package pins; they do
+   not repin installed packages or lockfiles.
 2. **Read the bundled declarations** — the authoritative surface, with doc
    comments:
    - a plugin that depends on the npm package (every current scaffold) has

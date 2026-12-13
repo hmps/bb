@@ -1,4 +1,24 @@
-import type { ComponentType, ReactNode } from "react";
+import {
+  bind,
+  legacy,
+  threads,
+  slots as slotToken,
+  type Bound,
+} from "./injection.js";
+import {
+  mountServices,
+  type Namespaces,
+  type Clients,
+  type Transport,
+} from "./service.js";
+import type {
+  AppProducts,
+  ClientBinding,
+  ClientContext,
+  StreamRead,
+} from "./client.js";
+import type { AppSlots } from "./slot-contracts.js";
+export type { AppSlots, AppOutlet } from "./slot-contracts.js";
 import type {
   PluginAppBuilder,
   PluginAppDefinition,
@@ -6,15 +26,18 @@ import type {
   PluginContentScriptDisposer,
 } from "@get-bb/plugin-sdk";
 
-/** A child outlet owned by this entry. Exclude contributors by plugin id before choosing a winner. */
-export type AppOutlet<Props extends object> = (props: {
-  input: Props;
-  exclude?: readonly string[];
-  children?: ReactNode;
-}) => ReactNode;
-
-export interface AppContext {
-  readonly legacy: PluginAppBuilder;
+interface AppServices extends AppProducts {
+  readonly [legacy]: PluginAppBuilder;
+  readonly [threads]: ClientBinding["threads"];
+  readonly [slotToken]: AppSlots;
+}
+type Imports = Readonly<Record<string, keyof AppServices>>;
+export type AppContext<
+  R extends Namespaces = {},
+  I extends Imports = {},
+> = BaseAppContext<R> & Bound<I, AppServices>;
+interface BaseAppContext<R extends Namespaces> extends ClientContext {
+  readonly remote: Clients<R>;
   /** Run at activation, not collection. The entry signal aborts before reverse-order cleanup. */
   effect(
     id: string,
@@ -25,55 +48,83 @@ export interface AppContext {
       >,
     ) => PluginContentScriptDisposer | Promise<PluginContentScriptDisposer>,
   ): void;
-  readonly slots: {
-    /** The host namespaces this local id under the owning plugin. */
-    declare<Props extends object>(
-      id: string,
-      options?: { mode: "single" | "list" },
-    ): AppOutlet<Props>;
-    /** Contribute to plugin-id:slot-id. Dormant until that owner renders the outlet. */
-    register<Props extends object>(
-      target: `${string}:${string}`,
-      registration: {
-        id: string;
-        order?: number;
-        component: ComponentType<Props>;
-      },
-    ): void;
-  };
 }
 
 /** Opt one bb.app entry into Context without changing its bundle ABI. */
-export function defineAppPlugin(options: {
-  apply(ctx: AppContext): void;
-}): PluginAppDefinition {
+export function defineAppPlugin<
+  const R extends Namespaces = {},
+  const I extends Imports = {},
+>(options: {
+  inject?: I;
+  remotes?: R;
+  apply(ctx: AppContext<R, I>): void;
+}): PluginAppDefinition & {
+  readonly inject: Readonly<I>;
+  readonly contextType?: AppContext<R, I>;
+} {
+  const inject = Object.freeze({ ...options.inject }) as Readonly<I>;
   return Object.freeze({
+    inject,
     __bbPluginApp: true as const,
     apiVersion: "context-preview.1",
-    setup(app: PluginAppBuilder, slots?: AppContext["slots"]) {
-      if (!slots)
-        throw new Error("App Context requires bb Plugin SDK 0.6.266 or newer");
+    setup(
+      app: PluginAppBuilder,
+      slots?: AppServices[typeof slotToken],
+      transport?: Transport,
+      client?: ClientBinding,
+      capture?: (context: AppContext<R, I>) => void,
+    ) {
+      if (!slots) throw new Error("Requires bb Plugin SDK >=0.6.266");
       let collecting = true;
       const check = () => {
-        if (!collecting) throw new Error("App Context registration is closed");
+        if (!collecting) throw new Error("App registration closed");
       };
+      const streams = new WeakMap<object, (input: unknown) => StreamRead>();
+      function binding() {
+        if (!client) throw new Error("Requires bb Plugin SDK >=0.6.271");
+        return client;
+      }
       try {
-        const result: unknown = options.apply({
-          legacy: app,
-          slots: {
+        const services: Partial<AppServices> = {
+          ...client?.products,
+          [legacy]: app,
+          get [threads]() {
+            return binding().threads;
+          },
+          [slotToken]: {
             declare(id, options) {
               check();
               return slots.declare(id, options);
             },
-            register(target, registration) {
+            register(target: unknown, registration: object) {
               check();
-              slots.register(target, registration);
+              Reflect.apply(slots.register, slots, [target, registration]);
             },
           },
+        };
+        const ctx: BaseAppContext<R> = {
+          remote: mountServices(
+            options.remotes,
+            transport,
+            () => !collecting,
+            streams,
+          ),
+          provide(service, model) {
+            check();
+            binding().provide(service, model);
+          },
+          service(service) {
+            return binding().service(service);
+          },
+          observe: ((method: object, input?: unknown) => {
+            const read = streams.get(method);
+            if (!read) throw new Error("Expected an owned stream");
+            return binding().observe(read(input));
+          }) as ClientContext["observe"],
           effect(id, mount) {
             check();
             if (typeof mount !== "function")
-              throw new TypeError("effect requires a mount function");
+              throw new TypeError("Expected effect callback");
             app.contentScripts.register({
               id,
               async mount({ pluginId, generation, signal }) {
@@ -84,13 +135,18 @@ export function defineAppPlugin(options: {
               },
             });
           },
-        });
+        };
+        const context = bind<BaseAppContext<R>, I, AppServices>(
+          ctx,
+          inject,
+          services,
+        );
+        const result: unknown = options.apply(context);
         if (result instanceof Promise) {
           void result.catch(() => {});
-          throw new TypeError(
-            "App Context apply must be synchronous; use effect for async work",
-          );
+          throw new TypeError("App apply must be synchronous");
         }
+        capture?.(context);
       } finally {
         collecting = false;
       }

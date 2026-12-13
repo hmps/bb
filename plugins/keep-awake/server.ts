@@ -1,66 +1,35 @@
-import { definePlugin, type Context } from "@get-bb/plugin-sdk/next";
 import {
-  defineRpcContract,
-  PluginCliError,
-  cliCommand,
-  defineCli,
-} from "@get-bb/plugin-sdk";
-import { z } from "zod";
+  background,
+  cli,
+  hosts,
+  logger,
+  storage,
+  definePlugin,
+  type Context,
+} from "@get-bb/plugin-sdk/next";
+import { PluginCliError, cliCommand, defineCli } from "@get-bb/plugin-sdk";
+import * as v from "valibot";
+import {
+  keepAwake,
+  type hostSelectionSchema,
+  MAX_SELECTED_HOSTS,
+  keepAwakeConfigurationSchema,
+} from "./configuration.js";
 import { keepAwakeHostContract } from "./contract.js";
 
 const RETRY_MIN_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 const CONFIGURATION_KEY = "configuration";
-const MAX_SELECTED_HOSTS = 256;
 
 const JSON_OPTION = {
   type: "boolean",
   description: "Emit machine-readable JSON",
 } as const;
 
-const hostSelectionSchema = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("all") }).strict(),
-  z
-    .object({
-      mode: z.literal("selected"),
-      hostIds: z.array(z.string().min(1)).min(1).max(256),
-    })
-    .strict(),
-]);
-const hostSummarySchema = z
-  .object({
-    id: z.string().min(1),
-    name: z.string(),
-    status: z.enum(["connected", "disconnected"]),
-  })
-  .strict();
-const keepAwakeConfigurationSchema = z
-  .object({
-    enabled: z.boolean(),
-    selection: hostSelectionSchema,
-  })
-  .strict();
-const hostConfigurationSchema = z
-  .object({
-    enabled: z.boolean(),
-    selection: hostSelectionSchema,
-    hosts: z.array(hostSummarySchema),
-  })
-  .strict();
-
-export const keepAwakeRpcContract = defineRpcContract({
-  getConfiguration: {
-    input: z.null(),
-    output: hostConfigurationSchema,
-  },
-  setConfiguration: {
-    input: keepAwakeConfigurationSchema,
-    output: hostConfigurationSchema,
-  },
-});
-
-type HostSelection = z.infer<typeof hostSelectionSchema>;
-type KeepAwakeConfiguration = z.infer<typeof keepAwakeConfigurationSchema>;
+type HostSelection = v.InferOutput<typeof hostSelectionSchema>;
+type KeepAwakeConfiguration = v.InferOutput<
+  typeof keepAwakeConfigurationSchema
+>;
 
 type ReconcileOutcome = "settled" | "retry";
 
@@ -82,20 +51,21 @@ function normalizeConfiguration(
   };
 }
 
-export default definePlugin({ apply: keepAwakePlugin });
+const inject = { background, cli, hosts, logger, storage } as const;
+export default definePlugin({ inject, apply: keepAwakePlugin });
 
-async function keepAwakePlugin(ctx: Context): Promise<void> {
-  const bb = ctx.legacy;
+async function keepAwakePlugin(ctx: Context<typeof inject>): Promise<void> {
   const host = ctx.remote.host(keepAwakeHostContract);
 
   let reconcileRequested = true;
   let retryRequested = false;
   let wakeWaiter: (() => void) | null = null;
-  const storedConfiguration = keepAwakeConfigurationSchema.safeParse(
+  const storedConfiguration = v.safeParse(
+    keepAwakeConfigurationSchema,
     await ctx.storage.kv.get<unknown>(CONFIGURATION_KEY),
   );
   let configuration: KeepAwakeConfiguration = storedConfiguration.success
-    ? normalizeConfiguration(storedConfiguration.data)
+    ? normalizeConfiguration(storedConfiguration.output)
     : { enabled: false, selection: { mode: "all" } };
 
   function requestReconcile(): void {
@@ -109,7 +79,7 @@ async function keepAwakePlugin(ctx: Context): Promise<void> {
   }
 
   async function readHostConfiguration() {
-    const availableHosts = await bb.sdk.hosts.list();
+    const availableHosts = await ctx.hosts.list();
     return {
       ...configuration,
       hosts: availableHosts.map(({ id, name, status }) => ({
@@ -126,10 +96,11 @@ async function keepAwakePlugin(ctx: Context): Promise<void> {
     const normalized = normalizeConfiguration(next);
     await ctx.storage.kv.set(CONFIGURATION_KEY, normalized);
     configuration = normalized;
+    ctx.invalidate(keepAwake, "getConfiguration");
     requestReconcile();
   }
 
-  bb.rpc.register(keepAwakeRpcContract, {
+  ctx.provide(keepAwake, {
     getConfiguration: readHostConfiguration,
     async setConfiguration(next) {
       await saveConfiguration(next);
@@ -150,7 +121,7 @@ async function keepAwakePlugin(ctx: Context): Promise<void> {
     };
   }
 
-  bb.cli.register(
+  ctx.cli.register(
     defineCli({
       name: "keep-awake",
       summary: "Configure idle-sleep prevention",
@@ -250,7 +221,7 @@ async function keepAwakePlugin(ctx: Context): Promise<void> {
   async function reconcile(signal: AbortSignal): Promise<ReconcileOutcome> {
     try {
       const desiredConfiguration = configuration;
-      const availableHosts = await bb.sdk.hosts.list();
+      const availableHosts = await ctx.hosts.list({ signal });
       const selectedHostIds = new Set(
         desiredConfiguration.selection.mode === "selected"
           ? desiredConfiguration.selection.hostIds
@@ -337,46 +308,38 @@ async function keepAwakePlugin(ctx: Context): Promise<void> {
     });
   }
 
-  bb.background.service("desired-state-reconciler", {
-    async start(signal) {
-      const unsubscribeHost = bb.sdk.subscribe({
-        event: "host:changed",
-        callback: (event) => {
-          if (event.changes.includes("host-connected")) requestReconcile();
-        },
+  ctx.background.service("desired-state-reconciler", async (run) => {
+    const { signal } = run;
+    run.effect(() => () => {
+      wakeWaiter?.();
+      wakeWaiter = null;
+    });
+    run.effect(() =>
+      ctx.hosts.onChange((event) => {
+        ctx.invalidate(keepAwake, "getConfiguration");
+        if (
+          event.type === "reconnected" ||
+          event.changes.includes("host-connected")
+        )
+          requestReconcile();
+      }),
+    );
+    let retryMs = RETRY_MIN_MS;
+    while (!signal.aborted) {
+      reconcileRequested = false;
+      retryRequested = false;
+      const outcome = await reconcile(signal);
+      if (signal.aborted) break;
+      if (reconcileRequested) continue;
+      const retryPending = outcome === "retry" || retryRequested;
+      if (!retryPending) retryMs = RETRY_MIN_MS;
+      await waitForReconcile(signal, {
+        retryDelayMs: retryMs,
+        retryPending,
       });
-      const unsubscribeRealtime = bb.sdk.subscribe({
-        event: "realtime:connection",
-        callback: (event) => {
-          if (event.state === "connected" && event.reconnected) {
-            requestReconcile();
-          }
-        },
-      });
-      let retryMs = RETRY_MIN_MS;
-      try {
-        while (!signal.aborted) {
-          reconcileRequested = false;
-          retryRequested = false;
-          const outcome = await reconcile(signal);
-          if (signal.aborted) break;
-          if (reconcileRequested) continue;
-          const retryPending = outcome === "retry" || retryRequested;
-          if (!retryPending) retryMs = RETRY_MIN_MS;
-          await waitForReconcile(signal, {
-            retryDelayMs: retryMs,
-            retryPending,
-          });
-          if (retryPending || retryRequested) {
-            retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
-          }
-        }
-      } finally {
-        unsubscribeRealtime();
-        unsubscribeHost();
-        wakeWaiter?.();
-        wakeWaiter = null;
+      if (retryPending || retryRequested) {
+        retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
       }
-    },
+    }
   });
 }

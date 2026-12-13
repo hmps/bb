@@ -3,6 +3,7 @@ import { invalidateTags, pluginTagScope } from "@bb/query-tags";
 import { QueryClient } from "@tanstack/react-query";
 import {
   createRpcQueryHooks,
+  watchRpcStream,
   type RpcQueryHost,
 } from "../internal/rpc-query-host.js";
 import * as React from "react";
@@ -221,6 +222,9 @@ import {
   experimental_THREAD_INFO_SECTION_GROUPS,
 } from "../thread-info-groups.js";
 import {
+  appActions,
+  scopeAppActions,
+  createClientRegistry,
   collectPluginAppRegistrations,
   type CollectedPluginCommandRegistration,
   type CollectedPluginProviderIconRegistration,
@@ -397,7 +401,9 @@ interface TestComposerStore {
   subscribe(listener: () => void): () => void;
 }
 
+const appContexts = new WeakMap<object, object>();
 interface SlotEnv {
+  appContext: object | undefined;
   rpcQueryHost: RpcQueryHost;
   rpcClient: PluginRpcClient;
   rpcCalls: RpcCall[];
@@ -2493,7 +2499,11 @@ const testPluginSdkApp = {
 } satisfies PluginSdkApp;
 
 interface PluginRuntimeHost {
-  __bbPluginRuntime?: { pluginSdkApp?: unknown; react?: unknown };
+  __bbPluginRuntime?: {
+    pluginSdkApp?: unknown;
+    react?: unknown;
+    useAppContext?: () => object | undefined;
+  };
 }
 
 /**
@@ -2508,6 +2518,9 @@ export function installTestPluginRuntime(): void {
   host.__bbPluginRuntime = {
     ...host.__bbPluginRuntime,
     react: host.__bbPluginRuntime?.react ?? React,
+    useAppContext() {
+      return useSlotEnv("usePluginContext").appContext;
+    },
     pluginSdkApp: testPluginSdkApp,
   };
 }
@@ -2574,6 +2587,37 @@ export type PluginAppSource =
   | (() => Promise<PluginAppDefinition | PluginAppModule>);
 
 export interface LoadPluginAppOptions {
+  workspace?: import("../internal/app-actions.js").WorkspaceSources;
+  sidebar?: import("../sidebar.js").AppSidebar;
+  dialogs?: import("../sidebar.js").AppDialogs;
+  navigate?: BbNavigate;
+  composer?: PluginComposerApi;
+  /** Injected host snapshots for app tests. */
+  terminals?: import("../terminals.js").AppTerminals;
+  preferences?: import("../preferences.js").AppPreferences;
+  system?: import("../system.js").AppSystem;
+  hosts?: import("../resources.js").AppHosts;
+  providers?: import("../providers.js").AppProviders;
+  projects?: import("../resources.js").AppProjects;
+  environments?: import("../resources.js").AppEnvironments;
+  /** Thread service double for an entry injecting threads. Omitted IDs report notFound. */
+  threads?: import("../client.js").AppThreads;
+  /** Owner for Context app service declarations. */
+  pluginId?: string;
+  /** Transport double for declared Context namespaces, scoped to this app generation. */
+  remote?: {
+    signal: AbortSignal;
+    onInvalidate?(
+      pluginId: string,
+      listener: (tags: readonly string[] | null) => void,
+    ): () => void;
+    call(
+      pluginId: string,
+      method: string,
+      input: unknown,
+      signal: AbortSignal,
+    ): Promise<unknown>;
+  };
   /**
    * Answer for `experimental_hasServers()` while the app definition runs.
    * Omitted → false, as in a web browser.
@@ -2602,10 +2646,86 @@ export async function loadPluginApp(
       "the bundle's default export is not definePluginApp(...) from @get-bb/plugin-sdk/app",
     );
   }
+  const remote = options.remote;
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const clients = createClientRegistry().stage(
+    options.pluginId ?? "test-plugin",
+    remote?.signal ?? new AbortController().signal,
+    async (read, signal, publish) => {
+      if (!remote) throw new Error("Missing test remote");
+      await watchRpcStream(
+        {
+          pluginId: read.pluginId,
+          queryClient,
+          call: (id, method, input, request) =>
+            remote.call(id, method, input, request ?? signal),
+          subscribe: (id) =>
+            remote.onInvalidate?.(id, (tags) => {
+              void invalidateTags(queryClient, pluginTagScope(id), tags);
+            }) ?? (() => {}),
+        },
+        read,
+        signal,
+        publish,
+      );
+    },
+    options.threads ?? {
+      byId(id) {
+        const source = {
+          getSnapshot: () => NOT_FOUND_THREAD,
+          subscribe: () => () => {},
+        };
+        return { id, observe: () => source };
+      },
+    },
+    {
+      ...appActions(
+        remote?.signal ?? new AbortController().signal,
+        () => {
+          if (!options.navigate) throw new Error("Missing test navigation");
+          return { navigate: options.navigate, composer: options.composer };
+        },
+        options.workspace,
+      ),
+      ...(options.sidebar ? { "@bb/sidebar": options.sidebar } : {}),
+      ...(options.dialogs ? { "@bb/dialogs": options.dialogs } : {}),
+      ...(options.environments
+        ? { "@bb/environments": options.environments }
+        : {}),
+      ...(options.providers ? { "@bb/providers": options.providers } : {}),
+      ...(options.projects ? { "@bb/projects": options.projects } : {}),
+      ...(options.terminals ? { "@bb/terminals": options.terminals } : {}),
+      ...(options.preferences
+        ? { "@bb/preferences": options.preferences }
+        : {}),
+      ...(options.system ? { "@bb/system": options.system } : {}),
+      ...(options.hosts ? { "@bb/hosts": options.hosts } : {}),
+    },
+  );
   loadingWithServers = options.hasServers ?? false;
+  let appContext: object | undefined;
   let collected: ReturnType<typeof collectPluginAppRegistrations>;
   try {
-    collected = collectPluginAppRegistrations(definition);
+    collected = collectPluginAppRegistrations(
+      definition,
+      undefined,
+      undefined,
+      options.remote,
+      clients.binding,
+      {
+        pluginId: options.pluginId ?? "test-plugin",
+        capture(context) {
+          appContext = context;
+        },
+      },
+    );
+    if (appContext)
+      for (const items of Object.values(collected))
+        for (const registration of items)
+          appContexts.set(registration, appContext);
+    clients.commit();
   } finally {
     loadingWithServers = false;
   }
@@ -2813,6 +2933,8 @@ export interface RenderSlotOptions<
    * message (what the real rpc client surfaces).
    */
   rpc?: PluginRpcTestHandlers<Contract>;
+  /** Explicit Context double when testing a standalone component rather than a captured registration. */
+  appContext?: object;
   experimental_rpcContract?: NoInfer<Contract>;
   /** `useSettings()` values; omitted → `{ values: undefined, isLoading: false }`. */
   settings?: Record<string, string | number | boolean>;
@@ -3940,6 +4062,10 @@ export function renderSlot<
     call: (_pluginId, method, input) => callRpc(method, input),
   };
   const env: SlotEnv = {
+    appContext: scopeAppActions(
+      appContexts.get(registration) ?? options.appContext,
+      () => ({ navigate, composer: composerHandle }),
+    ),
     rpcQueryHost,
     rpcClient,
     rpcCalls,

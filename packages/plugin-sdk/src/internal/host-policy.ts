@@ -1,7 +1,28 @@
+import {
+  background,
+  cli,
+  legacy,
+  logger,
+  settings,
+  storage,
+  threads,
+  hosts,
+  environments,
+  agents,
+  providers,
+  workspace,
+  files,
+  terminals,
+  system,
+  preferences,
+  projects,
+} from "../injection.js";
+export { createProducts } from "./thread-service.js";
 import type { ContractTagDeclarations } from "./rpc-tags.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { z } from "zod";
+import { publishedSchema } from "./published-schema.js";
 import {
   isNamespacedGlyph,
   isPluginOwnedIconPath,
@@ -31,6 +52,7 @@ import {
 } from "@bb/domain";
 import { PLUGIN_CLI_OUTPUT_MAX_BYTES } from "../backend-contract.js";
 import type {
+  PluginBackground,
   PluginAgentConfigurationContext,
   PluginAgentToolContext,
   PluginRowPresentation,
@@ -1838,49 +1860,6 @@ export function readRpcPublicationOptions(value: unknown) {
   return rpcPublicationOptionsSchema.parse(value ?? {});
 }
 
-function publishedRpcSchema(
-  schema: StandardSchemaV1,
-  direction: "input" | "output",
-) {
-  const converter = schema["~standard"].jsonSchema;
-  if (converter === undefined || typeof converter[direction] !== "function") {
-    throw new Error(
-      "discoverable RPC requires Standard JSON Schema export support",
-    );
-  }
-  const serialized = JSON.stringify(
-    converter[direction]({ target: "draft-2020-12" }),
-  );
-  if (
-    serialized === undefined ||
-    new TextEncoder().encode(serialized).byteLength > 128 * 1024
-  ) {
-    throw new Error("published RPC schema must be JSON and at most 128 KiB");
-  }
-  const result = z
-    .record(z.string(), jsonValueSchema)
-    .parse(JSON.parse(serialized));
-  const inspect = (value: JsonValue): void => {
-    if (value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      for (const item of value) inspect(item);
-      return;
-    }
-    for (const [key, item] of Object.entries(value)) {
-      if (
-        (key === "$ref" || key === "$dynamicRef") &&
-        typeof item === "string" &&
-        !item.startsWith("#")
-      ) {
-        throw new Error("published RPC schemas must use local references");
-      }
-      inspect(item);
-    }
-  };
-  inspect(result);
-  return result;
-}
-
 export function publishRpcMethod(
   method: string,
   contract: PluginRpcMethodContract,
@@ -1892,8 +1871,8 @@ export function publishRpcMethod(
       method,
       registrationDescription: options.experimental_description,
       methodDescription: contract.experimental_description ?? null,
-      inputSchema: publishedRpcSchema(contract.input, "input"),
-      outputSchema: publishedRpcSchema(contract.output, "output"),
+      inputSchema: publishedSchema(contract.input, "input"),
+      outputSchema: publishedSchema(contract.output, "output"),
     };
   } catch (error) {
     throw new Error(
@@ -3331,6 +3310,28 @@ export function normalizeRealtimePayload(
   return JSON.parse(json);
 }
 
+export function createBackgroundRegistrar(
+  assertLive: () => void,
+  services: ReturnType<typeof validateBackgroundServiceRegistration>[],
+  schedules: ReturnType<typeof validateScheduleRegistration>[],
+  parseCron: (expression: string) => void,
+): PluginBackground {
+  return {
+    service(name, service) {
+      assertLive();
+      services.push(
+        validateBackgroundServiceRegistration(name, service, services),
+      );
+    },
+    schedule(name, cron, fn) {
+      assertLive();
+      schedules.push(
+        validateScheduleRegistration(name, cron, fn, schedules, parseCron),
+      );
+    },
+  };
+}
+
 export function validateBackgroundServiceRegistration(
   name: string,
   service: { start(signal: AbortSignal): void | Promise<void> },
@@ -4463,4 +4464,35 @@ export function normalizeRpcJsonResult(
   }
 
   return visit(value);
+}
+
+const serverCapabilities = new Set<string>([
+  "@bb/machineEnvironment",
+  "@bb/aiServices",
+  "@bb/platform",
+  "@bb/systemSettings",
+  preferences,
+  system,
+  terminals,
+  files,
+  "@bb/mentions",
+  "@bb/interactions",
+  "@bb/sidebar",
+  "@bb/dialogs",
+  workspace,
+  providers,
+  agents,
+  projects,
+  environments,
+  hosts,
+  threads,
+  background,
+  cli,
+  legacy,
+  logger,
+  storage,
+  settings,
+]);
+export function isServerCapability(key: string) {
+  return serverCapabilities.has(key);
 }

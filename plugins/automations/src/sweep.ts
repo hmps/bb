@@ -26,6 +26,7 @@ import {
   executeAgentRun,
   executeScriptRun,
   type AgentRunApi,
+  type AgentThreads,
   type ScriptRunApi,
 } from "./run.js";
 import {
@@ -112,6 +113,7 @@ async function processDueAutomation(
   bb: SweepApi,
   db: Db,
   args: {
+    threads: AgentThreads;
     pluginDataDir: string;
     automation: AutomationRow;
     now: number;
@@ -174,6 +176,7 @@ async function processDueAutomation(
   });
   if (execution.mode === "agent") {
     await executeAgentRun(bb, db, {
+      threads: args.threads,
       automation: args.automation,
       run: claim.run,
       execution,
@@ -217,6 +220,7 @@ export async function sweepDueAutomations(
   bb: SweepApi,
   db: Db,
   args: {
+    threads: AgentThreads;
     pluginDataDir: string;
     serverHostId: string | null;
     scriptRuns: ScriptRunScope;
@@ -236,6 +240,7 @@ export async function sweepDueAutomations(
   for (const automation of due) {
     try {
       await processDueAutomation(bb, db, {
+        threads: args.threads,
         getRetryDecisions: args.getRetryDecisions,
         pluginDataDir: args.pluginDataDir,
         automation,
@@ -250,20 +255,4 @@ export async function sweepDueAutomations(
       );
     }
   }
-}
-
-export function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve();
-      return;
-    }
-    const settle = () => {
-      clearTimeout(timeout);
-      signal.removeEventListener("abort", settle);
-      resolve();
-    };
-    const timeout = setTimeout(settle, ms);
-    signal.addEventListener("abort", settle, { once: true });
-  });
 }

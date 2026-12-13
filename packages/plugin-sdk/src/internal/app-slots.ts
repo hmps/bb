@@ -1,5 +1,8 @@
-import type { ComponentType } from "react";
-import type { AppContext, AppOutlet } from "../next-app.js";
+import type { PluginAppBuilder } from "../app-contract.js";
+import { interactionRenderer } from "./interaction-renderer.js";
+import * as targets from "../slot-contracts.js";
+import { createElement, useMemo, type ComponentType } from "react";
+import type { AppSlots, AppOutlet } from "../next-app.js";
 import {
   requireSlotId,
   requireComponent,
@@ -27,15 +30,57 @@ export type CreateAppOutlet = (
   declaration: AppSlotDeclaration,
 ) => AppOutlet<object>;
 
+const builtins = {
+  [targets.navigation]: "navPanel",
+  [targets.settingsSection]: "settingsSection",
+  [targets.homepageSection]: "homepageSection",
+  [targets.tab]: "experimental_tab",
+  [targets.appOverlay]: "experimental_appOverlay",
+  [targets.threadInfoRow]: "experimental_threadInfoRow",
+  [targets.threadInfoSection]: "experimental_threadInfoSection",
+  [targets.threadContextItem]: "experimental_threadContextItem",
+  [targets.threadRowMetadata]: "experimental_threadRowMetadata",
+} as const satisfies Record<string, keyof PluginAppBuilder["slots"]>;
+
+function coreRegistration(target: keyof typeof builtins, registration: object) {
+  const renamed: Record<string, string> =
+    target === targets.navigation
+      ? {
+          sidebar: "experimental_sidebar",
+          usePageTitle: "experimental_usePageTitle",
+          useBadge: "experimental_useBadge",
+          headerTitle: "experimental_headerTitle",
+          hideFromNavigation: "experimental_hideFromNavigation",
+        }
+      : target === targets.tab
+        ? { target: "experimental_target" }
+        : target === targets.settingsSection
+          ? { page: "experimental_page" }
+          : {};
+  return Object.fromEntries(
+    Object.entries(registration).map(([key, value]) => [
+      Object.hasOwn(renamed, key) ? renamed[key] : key,
+      value,
+    ]),
+  );
+}
+
 export function collectAppSlots(
   collected: CollectedAppSlot[],
   createOutlet: CreateAppOutlet,
-): AppContext["slots"] {
+  core: PluginAppBuilder["slots"],
+  pluginId?: string,
+): AppSlots {
   const outlets = new Set<string>();
   const contributions = new Set<string>();
   return {
     declare(name, options) {
       const kind = "slots.declare";
+      if (typeof name !== "string") {
+        if (!pluginId || !name.key.startsWith(pluginId + ":"))
+          throw new Error("Expected an owned slot: " + name.key);
+        name = name.key.slice(pluginId.length + 1);
+      }
       const id = requireSlotId(kind, name);
       requireUniqueId(kind, outlets, id);
       const mode = options === undefined ? "list" : options.mode;
@@ -50,8 +95,74 @@ export function collectAppSlots(
       collected.push(declaration);
       return createOutlet(declaration);
     },
-    register(target, registration) {
+    register(
+      target: string | targets.Slot<object> | targets.Interaction,
+      registration: {
+        id?: string;
+        order?: number;
+        component?: unknown;
+        invalid?: unknown;
+      },
+    ) {
       const kind = "slots.register";
+      if (target === targets.fileOpener) {
+        const { filenames, component, ...fields } =
+          registration as targets.FileOpenerRegistration;
+        const Opener = requireComponent<ComponentType<targets.FileOpenerProps>>(
+          kind,
+          component,
+        );
+        core.fileOpener({
+          ...fields,
+          experimental_filenames: filenames,
+          component: function FileOpener({
+            source,
+            experimental_lineRange,
+            ...props
+          }) {
+            const plain = useMemo(() => {
+              const { experimental_hostId, ...rest } = source;
+              return experimental_hostId === undefined
+                ? rest
+                : { ...rest, hostId: experimental_hostId };
+            }, [source]);
+            return createElement(Opener, {
+              ...props,
+              source: plain,
+              lineRange: experimental_lineRange,
+            });
+          },
+        });
+        return;
+      }
+      if (typeof target === "string" && Object.hasOwn(builtins, target)) {
+        const key = target as keyof typeof builtins;
+        if (!registration || typeof registration !== "object")
+          throw new Error(kind + ": expected a registration");
+        Reflect.apply(core[builtins[key]], core, [
+          coreRegistration(key, registration),
+        ]);
+        return;
+      }
+      if (
+        typeof target === "object" &&
+        target &&
+        "input" in target &&
+        "output" in target
+      ) {
+        core.pendingInteraction({
+          id: target.id,
+          component: interactionRenderer(
+            target,
+            requireComponent(kind, registration?.component),
+            registration.invalid === undefined
+              ? undefined
+              : requireComponent(kind, registration.invalid),
+          ),
+        });
+        return;
+      }
+      if (typeof target === "object" && target) target = target.key;
       if (
         typeof target !== "string" ||
         !/^[a-z0-9][a-z0-9-]*:[a-zA-Z0-9_-]+$/.test(target)

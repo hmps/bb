@@ -89,6 +89,30 @@ function lifecycleSubscriptions(): {
 }
 
 describe("builtin Keep Awake server entry", () => {
+  it("declares hosts without a legacy dependency", () => {
+    expect(entry.inject).toMatchObject({ hosts: "@bb/hosts" });
+    expect(Object.values(entry.inject)).not.toContain("@bb/legacy");
+  });
+  it("unsubscribes the first listener when the next subscription fails to start", async () => {
+    const unsubscribe = vi.fn<() => void>();
+    const host = createFakePluginHost({
+      pluginId: "keep-awake",
+      sdk: {
+        subscribe(args: SdkSubscription) {
+          if (isRealtimeConnectionSubscription(args))
+            throw new Error("unavailable");
+          return unsubscribe;
+        },
+      },
+    });
+    await plugin(host.bb);
+    await expect(
+      host.harness.runService("desired-state-reconciler").done,
+    ).rejects.toThrow("unavailable");
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    await host.harness.dispose();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
   it("keeps all hosts awake or only the selected hosts", async () => {
     const subscriptions = lifecycleSubscriptions();
     const host = createFakePluginHost({

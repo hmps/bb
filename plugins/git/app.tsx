@@ -1,4 +1,21 @@
-import { defineAppPlugin, type AppOutlet } from "@get-bb/plugin-sdk/next";
+import {
+  navigate,
+  defineSlot,
+  type AppSlots,
+  threadContextItem,
+  threadInfoRow,
+  threadInfoSection,
+  appOverlay,
+  tab,
+} from "@get-bb/plugin-sdk/next/app";
+import {
+  legacy,
+  slots,
+  threads,
+  environments,
+  defineAppPlugin,
+  type AppOutlet,
+} from "@get-bb/plugin-sdk/next";
 import { useState } from "react";
 import {
   type PluginAppBuilder,
@@ -41,17 +58,20 @@ function CommitDialogOverlay() {
 
 const TOGGLE_DIFF_COMMAND_ID = "toggle-diff";
 
+const diffActions = defineSlot<{ environmentId: string }>(
+  "bb--git:diff-actions",
+);
+
 export default defineAppPlugin({
+  inject: { navigation: navigate, legacy, slots, threads, environments },
   apply(ctx) {
-    registerGit(
-      ctx.legacy,
-      ctx.slots.declare<{ environmentId: string }>("diff-actions"),
-    );
+    registerGit(ctx.legacy, ctx.slots, ctx.slots.declare(diffActions));
   },
 });
 
 function registerGit(
   app: PluginAppBuilder,
+  ui: AppSlots,
   Actions: AppOutlet<{ environmentId: string }>,
 ) {
   const DiffTab = experimental_lazy(() =>
@@ -74,7 +94,7 @@ function registerGit(
       });
     },
   });
-  app.slots.experimental_tab({
+  ui.register(tab, {
     context: { kind: "thread" },
     availability: "fixed",
     id: GIT_DIFF_TAB_ID,
@@ -83,52 +103,52 @@ function registerGit(
     layout: "flush",
     component: DiffTab,
     useVisible: useDiffTabVisible,
-    experimental_target: gitDiffTabTarget,
+    target: gitDiffTabTarget,
   });
-  app.slots.experimental_threadInfoRow({
+  ui.register(threadInfoRow, {
     id: "branch",
     group: experimental_THREAD_INFO_ROW_GROUPS.git,
     order: 10,
     component: BranchInfoRow,
   });
-  app.slots.experimental_threadInfoRow({
+  ui.register(threadInfoRow, {
     id: "merge-base",
     group: experimental_THREAD_INFO_ROW_GROUPS.git,
     order: 20,
     component: MergeBaseInfoRow,
   });
-  app.slots.experimental_threadInfoRow({
+  ui.register(threadInfoRow, {
     id: "git-status",
     group: experimental_THREAD_INFO_ROW_GROUPS.git,
     order: 30,
     component: GitStatusInfoRow,
   });
-  app.slots.experimental_threadInfoSection({
+  ui.register(threadInfoSection, {
     id: "commits",
     group: experimental_THREAD_INFO_SECTION_GROUPS.changes,
     order: 10,
     component: CommitsInfoSection,
   });
-  app.slots.experimental_threadInfoSection({
+  ui.register(threadInfoSection, {
     id: "uncommitted-changes",
     group: experimental_THREAD_INFO_SECTION_GROUPS.changes,
     order: 20,
     component: UncommittedChangesInfoSection,
   });
-  app.slots.experimental_threadInfoSection({
+  ui.register(threadInfoSection, {
     id: "worktrees",
     group: experimental_THREAD_INFO_SECTION_GROUPS.related,
     order: 30,
     component: WorktreesInfoSection,
   });
-  app.slots.experimental_threadContextItem({
+  ui.register(threadContextItem, {
     id: "worktrees",
     title: "Worktrees",
     group: experimental_THREAD_INFO_SECTION_GROUPS.related,
     order: 20,
     card: { section: WorktreesContextCardSection },
   });
-  app.slots.experimental_threadContextItem({
+  ui.register(threadContextItem, {
     id: "changed-files",
     title: "Changed files",
     group: experimental_THREAD_INFO_ROW_GROUPS.git,
@@ -142,7 +162,7 @@ function registerGit(
     card: { row: GitChangesContextCardRow },
   });
   app.slots.experimental_threadAction(commitThreadAction);
-  app.slots.experimental_appOverlay({
+  ui.register(appOverlay, {
     id: "commit-dialog",
     component: CommitDialogOverlay,
   });

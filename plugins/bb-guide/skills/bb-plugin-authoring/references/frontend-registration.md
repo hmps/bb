@@ -2,17 +2,20 @@
 
 ## Frontend Context preview
 
-With SDK `>=0.6.266`, opt in just the app entry with `defineAppPlugin`.
+With SDK `>=0.6.273`, opt in just the app entry with `defineAppPlugin`.
 The build bundles the `/next` helper. React and `/app` hooks stay shared.
-Use `ctx.legacy` for the existing builder. For example, in plugin `board`:
+Inject `legacy` only when you need the existing builder. For example, in plugin `board`:
 
 ```tsx
-import { defineAppPlugin } from "@get-bb/plugin-sdk/next";
+import { defineAppPlugin, slots } from "@get-bb/plugin-sdk/next";
+import { defineSlot, settingsSection } from "@get-bb/plugin-sdk/next/app";
 
 export default defineAppPlugin({
+  inject: { slots },
   apply(ctx) {
-    const Items = ctx.slots.declare<{ label: string }>("items");
-    ctx.legacy.slots.settingsSection({
+    const items = defineSlot<{ label: string }>("board:items");
+    const Items = ctx.slots.declare(items);
+    ctx.slots.register(settingsSection, {
       id: "settings",
       component: () => <Items input={{ label: "Board" }}>No items</Items>,
     });
@@ -20,12 +23,13 @@ export default defineAppPlugin({
 });
 ```
 
-In a separate plugin, use the owner's public props type, not its component:
+Share the slot contract when possible; do not import the owner's UI. A string target still works:
 
 ```tsx
-import { defineAppPlugin } from "@get-bb/plugin-sdk/next";
+import { defineAppPlugin, slots } from "@get-bb/plugin-sdk/next";
 
 export default defineAppPlugin({
+  inject: { slots },
   apply(ctx) {
     ctx.slots.register("board:items", {
       id: "summary",
@@ -48,6 +52,8 @@ Pass `exclude={["other-plugin"]}` to omit contributors by plugin id. With
 `declare("items", { mode: "single" })` only the first remaining entry mounts.
 Children are the fallback when none match. Use a new local slot id for
 incompatible props. Never pass a bound SDK client or secrets as props.
+
+See client-context.md for typed React hooks and navigation.
 
 ## Frontend (`bb.app` entry)
 

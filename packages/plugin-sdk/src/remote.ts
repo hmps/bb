@@ -8,9 +8,7 @@ import type {
   PluginRpcCallArgs,
   PluginRpcResult,
 } from "@get-bb/plugin-sdk";
-import { z } from "zod";
-import { experimental_PluginRpcCallError as RpcError } from "./rpc-contract.js";
-import { validateRpcValue } from "./internal/rpc-validation.js";
+import { remoteMethod, scoped, type Transport } from "./service.js";
 
 type Descriptor = Readonly<
   Record<
@@ -83,60 +81,38 @@ export interface Remote {
   ): Promise<Array<Client<D> & { readonly displayName: string }>>;
 }
 
-function fail(error: ConstructorParameters<typeof RpcError>[0]): never {
-  throw new RpcError(error);
+const rawOutput = { parse: (value: unknown) => value };
+
+export function serverTransport(
+  bb: BbPluginApi,
+  signal: AbortSignal,
+): Transport {
+  return {
+    signal,
+    call(pluginId, method, input, signal) {
+      return bb.sdk.plugins.callRpc({
+        pluginId,
+        method,
+        input,
+        signal,
+        outputSchema: rawOutput,
+      });
+    },
+  };
 }
 
-const wire = z.json();
-const rawOutput = z.unknown();
-
 export function createRemote(bb: BbPluginApi, lifetime: AbortSignal): Remote {
-  function scope(options?: Options) {
-    const signal = options?.signal
-      ? AbortSignal.any([lifetime, options.signal])
-      : lifetime;
-    signal.throwIfAborted();
-    return signal;
-  }
   function connect<D extends Descriptor>(
     pluginId: string,
     service: D,
   ): Client<D> {
     lifetime.throwIfAborted();
+    const transport = serverTransport(bb, lifetime);
     const methods = Object.entries(service).map(
-      ([name, { contract, method }]) => {
-        const schema = contract[method];
-        return [
-          name,
-          async (input: unknown = null, options?: Options) => {
-            const signal = scope(options);
-            const parsed = wire.safeParse(input);
-            if (!parsed.success)
-              fail({
-                code: "invalid_input",
-                message: "Expected JSON input for " + method,
-              });
-            await validateRpcValue(schema.input, parsed.data, "input", fail);
-            signal.throwIfAborted();
-            const result = await bb.sdk.plugins.callRpc({
-              pluginId,
-              method,
-              input: parsed.data,
-              signal,
-              outputSchema: rawOutput,
-            });
-            signal.throwIfAborted();
-            const output = await validateRpcValue(
-              schema.output,
-              result,
-              "output",
-              fail,
-            );
-            signal.throwIfAborted();
-            return output;
-          },
-        ];
-      },
+      ([name, { contract, method }]) => [
+        name,
+        remoteMethod(transport, pluginId, method, contract[method]),
+      ],
     );
     return Object.freeze({
       ...Object.fromEntries(methods),
@@ -165,7 +141,7 @@ export function createRemote(bb: BbPluginApi, lifetime: AbortSignal): Remote {
           input: StandardSchemaV1InferInput<C[typeof method]["input"]>,
           options: ExperimentalHostCallOptions,
         ) => {
-          const signal = scope(options);
+          const signal = scoped(lifetime, options);
           const output = await client.call(method, input, {
             ...options,
             signal,
@@ -185,7 +161,7 @@ export function createRemote(bb: BbPluginApi, lifetime: AbortSignal): Remote {
     host,
     connect,
     async discover(service, by, options) {
-      const signal = scope(options);
+      const signal = scoped(lifetime, options);
       const sources = await bb.sdk.plugins.experimental_discoverRpc({
         method: service[by].method,
         signal,

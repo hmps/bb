@@ -67,25 +67,34 @@ const EXTERNAL_DEPENDENCIES = [
   "react",
   "react-dom",
   "tailwind-merge",
+  "valibot",
   "vaul",
   "vitest",
   "zod",
 ] as const;
 
-const BACKEND_TEST = `
+function backendTest(next = false) {
+  return `
 import { describe, expect, it } from "vitest";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import plugin from "./server";
+${
+  next
+    ? `import entry from "./server";
+import { testFactory } from "@get-bb/plugin-sdk/next";
+const plugin=testFactory(entry);`
+    : 'import plugin from "./server";'
+}
 
 describe("scaffold backend", () => {
   it("loads, inspects, and atomically reloads through the packed harness", async () => {
-    const host = createFakePluginHost({ pluginId: "external-backend" });
+    const host = createFakePluginHost({ pluginId: "${next ? "external-next" : "external-backend"}" });
     await plugin(host.bb);
     await expect(host.harness.behavior.callRpc("todos_list")).resolves.toEqual({
       todos: [],
     });
+    await expect(host.harness.behavior.callRpc("todos_add", { title: "   " })).rejects.toMatchObject({code:"invalid_input"});
     const added = await host.harness.behavior.callRpc("todos_add", {
-      title: "Ship it",
+      title: "  Ship it  ",
     });
     expect(added).toMatchObject({ title: "Ship it", done: false });
     expect(host.harness.inspection.registrations.rpcMethods).toEqual([
@@ -102,6 +111,125 @@ describe("scaffold backend", () => {
     });
     await next.harness.lifecycle.dispose();
   });
+});
+`;
+}
+
+const DECLARED_SERVICE_TEST = `
+import { it, expect, expectTypeOf } from "vitest";
+import * as v from "valibot";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { loadPluginApp } from "@get-bb/plugin-sdk/testing/app";
+import {
+  defineService, stream, local, definePlugin, defineAppPlugin, testFactory, defineClientService, type Observable, type StreamSnapshot,
+  type ServiceClient, type ServiceInstance,
+} from "@get-bb/plugin-sdk/next";
+
+const counter = defineService("counter:items", {
+  current: stream({ input: v.null(), output: v.number() }),
+  increment: local<() => Promise<number>>(),
+}, { discoverable: true });
+
+it("uses the public declaration on both sides without publishing local methods", async () => {
+  const host = createFakePluginHost({ pluginId: "counter" });
+  try {
+    await testFactory(definePlugin({
+      apply(ctx) {
+        let n = 3;
+        ctx.provide(counter, {
+          async current() { return n; },
+          async increment() { n++; ctx.invalidate(counter, "current"); return n; },
+        });
+      },
+    }))(host.bb);
+    expect(host.harness.inspection.registrations.rpcMethods).toEqual(["items.current"]);
+    expect(host.harness.registrations.experimental_publishedRpcMethods).toMatchObject([
+      { method: "items.current", inputSchema: { type: "null" }, outputSchema: { type: "number" } },
+    ]);
+    let client: ServiceClient<typeof counter> | undefined;
+    await loadPluginApp(defineAppPlugin({
+      remotes: { counter },
+      apply(ctx) {
+        expectTypeOf(ctx.remote.counter).not.toHaveProperty("increment");
+        client = ctx.remote.counter;
+        const current = ctx.observe(ctx.remote.counter.current);
+        expectTypeOf(current).toEqualTypeOf<Observable<StreamSnapshot<number>>>();
+        const model = defineClientService<{current: typeof current}>("test-plugin:counter");
+        ctx.provide(model,{current});
+        expectTypeOf(ctx.service(model).getSnapshot()).toEqualTypeOf<{current:typeof current}|undefined>();
+      },
+    }), { remote: {
+      signal: new AbortController().signal,
+      call: (id, method, input) => {
+        expect(id).toBe("counter");
+        return host.harness.behavior.callRpc(method, input);
+      },
+    }});
+    expect(await client?.current()).toBe(3);
+    const consumer = definePlugin({
+      inject: { counter },
+      remotes: { other: counter },
+      apply(ctx) {
+        expectTypeOf(ctx.counter).toEqualTypeOf<ServiceInstance<typeof counter>>();
+        expectTypeOf(ctx.remote.other.current).returns.toEqualTypeOf<Promise<number>>();
+      },
+    });
+    expect(consumer.inject).toEqual({counter: "counter:items"});
+  } finally {
+    await host.harness.dispose();
+  }
+});
+`;
+
+const NEXT_FRONTEND_TEST = `
+// @vitest-environment jsdom
+import { act, fireEvent } from "@testing-library/react";
+import { expect, it } from "vitest";
+import { testFactory } from "@get-bb/plugin-sdk/next";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import server from "./server";
+
+it("synchronizes declared services and React slots through the packed SDK", async () => {
+  const pluginId = "external-next";
+  const host = createFakePluginHost({ pluginId });
+  const controller = new AbortController();
+  try {
+    await testFactory(server)(host.bb);
+    const app = await loadPluginApp(() => import("./app"), {
+      pluginId,
+      remote: {
+        signal: controller.signal,
+        call(id, method, input) {
+          expect(id).toBe(pluginId);
+          return host.harness.callRpc(method, input);
+        },
+        onInvalidate(_id, listener) {
+          return host.harness.experimental_onRpcInvalidation(() =>
+            queueMicrotask(() => listener(host.harness.experimental_rpcInvalidations.at(-1) ?? null)),
+          );
+        },
+      },
+    });
+    const slot = renderSlot(app.navPanels[0]!, { subPath: "" });
+    await slot.findByText(/Nothing to do/);
+    await act(async () => { await host.harness.runCli(["add", "Ship it"]); });
+    await slot.findByText("Ship it");
+    fireEvent.change(slot.getByLabelText("New todo"), {target: {value: "Write docs"}});
+    fireEvent.click(slot.getByText("Add"));
+    await slot.findByText("Write docs");
+    fireEvent.click(slot.getByLabelText('Mark "Write docs" done'));
+    await slot.findByText("1 of 2 done");
+    fireEvent.click(slot.getByLabelText('Remove "Write docs"'));
+    await slot.findByText("0 of 1 done");
+    await expect(host.harness.callRpc("todos_list")).resolves.toMatchObject({
+      todos: [{ title: "Ship it" }],
+    });
+    slot.lifecycle.unmount();
+  } finally {
+    controller.abort();
+    await host.harness.dispose();
+  }
 });
 `;
 
@@ -181,6 +309,8 @@ async function verifyFullSdk(bb: BbPluginApi) {
     prompt: "Verify the portable SDK contract",
   });
   const threadId: string = thread.id;
+  const {plugins}=await bb.sdk.plugins.list();
+  const missing: string[] | undefined=plugins[0]?.context?.missing;
 
   const file = await bb.sdk.files.read({ path: "/tmp/fixture.txt" });
   const sha256: string = file.sha256;
@@ -202,7 +332,7 @@ async function verifyFullSdk(bb: BbPluginApi) {
   const outcome: "creating" | "provisioning" | "ready" | "error" | "destroyed" =
     environment.status;
 
-  return { attachmentPath, outcome, projectName, sha256, sourceId, threadId };
+  return { attachmentPath, missing, outcome, projectName, sha256, sourceId, threadId };
 }
 
 export default function plugin(bb: BbPluginApi) {
@@ -453,6 +583,29 @@ describe("external plugin scaffold types", () => {
     await runTypecheck(targetDir);
   }, 300_000);
 
+  it("typechecks and runs both Next entries against the packed SDK outside the workspace", async () => {
+    const dir = join(workDir, "bb-plugin-external-next");
+    await scaffoldPlugin({
+      targetDir: dir,
+      packageName: "bb-plugin-external-next",
+      bbVersion: "0.9.0",
+      next: true,
+    });
+    await useInstalledNodeModules(dir);
+    const manifest = JSON.parse(
+      await readFile(join(dir, "package.json"), "utf8"),
+    );
+    expect(manifest.dependencies.valibot).toBeDefined();
+    expect(manifest.dependencies.zod).toBeUndefined();
+    await writeFile(join(dir, "server.test.ts"), backendTest(true));
+    await writeFile(join(dir, "service.test.ts"), DECLARED_SERVICE_TEST);
+    await writeFile(join(dir, "app.test.tsx"), NEXT_FRONTEND_TEST);
+    await writeFile(join(dir, "vitest.config.ts"), VITEST_CONFIG);
+    await includeTestsInTypecheck(dir);
+    await runTypecheck(dir);
+    await runVitest(dir);
+  }, 180_000);
+
   it("installs the packed testing runtimes and executes scaffold backend and frontend tests", async () => {
     const packedListing = (
       await execFileAsync("tar", ["-tzf", tarball])
@@ -479,7 +632,7 @@ describe("external plugin scaffold types", () => {
       bbVersion: "0.9.0",
     });
     await useInstalledNodeModules(backendDir);
-    await writeFile(join(backendDir, "server.test.ts"), BACKEND_TEST);
+    await writeFile(join(backendDir, "server.test.ts"), backendTest());
     await includeTestsInTypecheck(backendDir);
 
     expect(await readdir(join(backendDir, "node_modules", "@get-bb"))).toEqual([
