@@ -1,7 +1,6 @@
 import { expect, expectTypeOf, it, vi } from "vitest";
 import { z } from "zod";
 import {
-  defineAppPlugin,
   definePlugin,
   defineService,
   local,
@@ -82,7 +81,7 @@ it("projects only declared endpoints and preserves the RPC caller, aliases and w
   }
 });
 
-it("keeps required local edges distinct from remote aliases, even for one service", async () => {
+it("keeps required local edges distinct from explicit RPC, even for one service", async () => {
   const call = vi.fn(async ({ method }: { method: string }) =>
     method === "getNote" ? "remote" : "not a count",
   );
@@ -90,20 +89,16 @@ it("keeps required local edges distinct from remote aliases, even for one servic
   let retained: ServiceClient<typeof notes> | undefined;
   const consumer = definePlugin({
     inject: { store: notes },
-    remotes: { notes },
     async apply(ctx) {
+      const client = ctx.remote.connect(notes);
       expectTypeOf(ctx.store).toEqualTypeOf<ServiceInstance<typeof notes>>();
-      expectTypeOf(ctx.remote.notes).toEqualTypeOf<
-        ServiceClient<typeof notes>
-      >();
-      expectTypeOf(ctx.remote.notes).not.toHaveProperty("copy");
-      expectTypeOf(ctx.remote.notes.read).returns.toEqualTypeOf<
-        Promise<string>
-      >();
-      expect(ctx.remote.notes).not.toHaveProperty("copy");
+      expectTypeOf(client).toEqualTypeOf<ServiceClient<typeof notes>>();
+      expectTypeOf(client).not.toHaveProperty("copy");
+      expectTypeOf(client.read).returns.toEqualTypeOf<Promise<string>>();
+      expect(client).not.toHaveProperty("copy");
       expect(ctx.get(notes)).toBe(ctx.store);
       expect(await ctx.store.copy(1)).toBe("private");
-      retained = ctx.remote.notes;
+      retained = client;
       const caller = new AbortController();
       await expect(
         retained.read({ id: 2 }, { signal: caller.signal }),
@@ -158,13 +153,19 @@ it("rejects collisions, private-only projections and publication by another owne
     const hidden = defineService("owner:internal", {
       copy: notes.methods.copy,
     });
+    expect(() =>
+      Reflect.apply(definePlugin, undefined, [
+        { remotes: { notes }, apply() {} },
+      ]),
+    ).toThrow(/ctx.remote.connect/);
     await expect(
-      testFactory(definePlugin({ remotes: { host: notes }, apply() {} }))(
-        host.bb,
-      ),
-    ).rejects.toThrow(/Reserved/);
-    await expect(
-      testFactory(definePlugin({ remotes: { hidden }, apply() {} }))(host.bb),
+      testFactory(
+        definePlugin({
+          apply(ctx) {
+            ctx.remote.connect(hidden);
+          },
+        }),
+      )(host.bb),
     ).rejects.toThrow(/no remote/);
     await expect(
       testFactory(
@@ -190,10 +191,11 @@ it("makes app namespaces generation-owned and forbids calls during collection", 
   let read: ServiceClient<typeof notes>["read"] | undefined;
   let early: Promise<string> | undefined;
   await loadPluginApp(
-    defineAppPlugin({
-      remotes: { notes },
+    definePlugin({
+      runtime: "app",
+      inject: { notes },
       apply(ctx) {
-        read = ctx.remote.notes.read;
+        read = ctx.notes.read;
         early = read({ id: 1 });
       },
     }),

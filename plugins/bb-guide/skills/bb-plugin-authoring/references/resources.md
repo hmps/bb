@@ -1,13 +1,13 @@
 # Context resource services
 
-Use these only on opted-in Next entries. Import each token from
-`@get-bb/plugin-sdk/next` and declare it in `inject`. Binding an ID
+Use these only on opted-in Next entries. Declare dependencies by name in
+`inject`, or import tokens from `@get-bb/plugin-sdk/next` for aliases. Binding an ID
 does not validate existence or perform I/O. Make requests in handlers
 or workers once the server is listening. Only reads and operations
 with signal support can be cancelled once dispatched. Do not replay
 commands automatically.
 
-## Machines (SDK 0.6.279)
+## Machines (SDK 0.6.313 example)
 
 ```ts
 import { background, definePlugin, hosts } from "@get-bb/plugin-sdk/next";
@@ -17,7 +17,7 @@ export default definePlugin({
   apply(ctx) {
     ctx.background.service("watch", async (run) => {
       run.effect(() =>
-        ctx.machines.onChange((event) => {
+        ctx.on("host/changed", (event) => {
           if (event.type === "reconnected") console.log("Refresh all machines");
           else console.log("Refresh", event.id);
         }),
@@ -35,7 +35,7 @@ commands. CLI installs live under `host.providerCli` with `start` and
 `jobs.wait({ jobId, signal })`. Machine records and lifecycle are separate
 from plugin daemon calls via `ctx.remote.host(contract)`.
 
-`onChange` returns a disposer. On `reconnected`, reread authoritative
+`ctx.on` returns a disposer. On `reconnected`, reread authoritative
 state rather than assuming every change arrived. Keep Awake demonstrates
 per-attempt cleanup, invalidation and reconciliation.
 
@@ -132,3 +132,47 @@ An update may interrupt running threads. Pass the user's explicit confirmation t
 Server-only tokens from /next/system: aiServices has list, select, test and transcribe({ file, signal }); machineEnvironment has list, set, remove and replace. They are separate from system reads and platform operations. Machine environment values remain redacted on reads.
 
 AI selection affects bb-wide task routing. Test only supports text tasks. Do not log environment inputs; a null replacement value preserves an existing variable. Replacement is a complete set, not a patch. These APIs are independent of plugin settings.
+
+## Resource listeners and watch lifetime (SDK 0.6.312)
+
+Inject the resource, then use `ctx.on("host/changed", listener, { hostId, signal })`.
+The host listener includes reconnects. Thread, project and environment
+events support their corresponding ID filters. Stop early with the returned
+function or scope the listener to a watch signal. For the connection itself
+use `ctx.on("connection/changed", listener)` and inspect state and reconnected.
+
+State sources provide read and optional synchronous watch. Watch receives
+validated input and a signal, and may return cleanup. With `keyed: true`,
+use a keys-array input, record output and watch each distinct key. Refresh
+with the original JSON input to update intersecting keys; omit it to update
+all reads of the member. Keep tagsForKey only for existing cache aliases.
+
+### Service event delivery
+
+Same plugin only. Delivery is live, ordered per listener and not replayed after reconnect. Standard Schema validates the JSON input at publication and at receipt. The app listener receives parsed output. Stop on unmount or pass a shorter signal; generation unload releases all listeners.
+
+### Verify a mixed rollout
+
+- Keep the RPC wire name and use `tagsForKey` to match existing key tags.
+  Change one key shared by two batches. Both batches should refresh; a
+  disjoint batch should not. Confirm the old refresh command still works.
+- Mount two subscribers for the same input. Removing the first must not
+  stop the producer. Removing the last must release it, even on unload.
+- Publish a channel event while the panel is unmounted. Remounting should
+  read current state and receive the **next** event, not replay the old one.
+  Plugin signals are broadcast to connected clients. The app filters by
+  plugin ID and channel; neither is an access control. Never send secrets.
+
+## Service events and change listeners (SDK 0.6.310)
+
+SDK 0.6.313+: definePlugin from @get-bb/plugin-sdk/next selects a server by default, runtime: "app" for a UI entry or runtime: "host" for a worker. Use inject: ["threads"] to get ctx.threads. A runtime: "shared" plugin mounted with ctx.use(reader, config) only receives its declared commands and events.
+
+Use ctx.on or ctx.once with thread/changed, project/changed, environment/changed, host/changed, system/changed or system/configChanged and the corresponding injection. connection/changed needs no product. Declare service events with defineService(key, methods, { events }). The publisher declares provides: { tasks }, calls ctx.provide("tasks", methods) and awaits ctx.emit("tasks/changed", payload). A required server reader or the owning app uses inject: { tasks } and ctx.on("tasks/changed", handler).
+
+Event handlers can be stopped early. Preserve exact wire names with channels only when migrating. Declare the service with ctx.provide before emitting. Service events use the existing plugin broadcast and must not contain secrets.
+
+## Observable service state (SDK 0.6.311)
+
+Declare state({ input, output }) next to remote methods. Implement a null-input member with observable(initial), or supply { read, watch } for externally owned data. The app calls useObserve(ctx.tasks.member(input)); no request starts during render. Use defineService<Model>(key) for app-local models.
+
+A cell publishes changes on set(value). For external sources, watch owns the producer until the last release. The result of ctx.provide has refresh(method, input?) for external changes. The new service projection needs SDK 0.6.311; older bundles keep their own projection.

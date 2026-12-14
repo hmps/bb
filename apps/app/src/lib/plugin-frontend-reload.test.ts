@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import {
-  defineAppPlugin,
-  defineClientService,
+  definePlugin,
+  defineService,
   legacy as legacyBuilder,
   slots,
 } from "@get-bb/plugin-sdk/next";
@@ -337,12 +337,13 @@ describe("Context child slots", () => {
     const root = renderIntoBody(createElement(MountedHomepageSections));
     const reader = candidate("reader", "1");
     const released: string[] = [];
-    const model = defineClientService<{
+    const model = defineService<{
       getSnapshot(): string;
       subscribe(listener: () => void): () => void;
     }>("owner:status");
-    const page = defineAppPlugin({
-      inject: { slots },
+    const page = definePlugin({
+      runtime: "app",
+      inject: ["slots"],
       apply(ctx) {
         ctx.slots.register(homepageSection, {
           id: "status",
@@ -359,7 +360,8 @@ describe("Context child slots", () => {
       return {
         default: url.includes("/reader/")
           ? page
-          : defineAppPlugin({
+          : definePlugin({
+              runtime: "app",
               apply(ctx) {
                 ctx.provide(model, {
                   getSnapshot: () => version,
@@ -390,9 +392,7 @@ describe("Context child slots", () => {
     vi.stubGlobal("__bbPluginRuntime", undefined);
     installPluginRuntime();
     const actions = defineSlot<{ message: string }>("owner:actions");
-    const versionModel = defineClientService<{ version: string }>(
-      "child:version",
-    );
+    const versionModel = defineService<{ version: string }>("child:version");
     const owner = candidate("owner", "1");
     const child = candidate("child", "1");
     const legacy = candidate("legacy", "1");
@@ -400,7 +400,8 @@ describe("Context child slots", () => {
       if (url.includes("/legacy/")) return pluginModule("old");
       if (url.includes("/owner/"))
         return {
-          default: defineAppPlugin({
+          default: definePlugin({
+            runtime: "app",
             inject: { legacy: legacyBuilder, slots },
             apply(ctx) {
               const Actions = ctx.slots.declare(actions);
@@ -419,8 +420,9 @@ describe("Context child slots", () => {
         };
       const version = url.split("?h=")[1];
       return {
-        default: defineAppPlugin({
-          inject: { slots },
+        default: definePlugin({
+          runtime: "app",
+          inject: ["slots"],
           apply(ctx) {
             ctx.effect("first", ({ pluginId, signal }) => {
               trace.push(pluginId + version);
@@ -498,7 +500,8 @@ describe("Context child slots", () => {
     deps.importModule.mockImplementation(async (url) => {
       const id = url.split("/plugins/")[1].split("/")[0];
       return {
-        default: defineAppPlugin({
+        default: definePlugin({
+          runtime: "app",
           inject: { legacy: legacyBuilder, slots },
           apply(ctx) {
             if (id === "owner") {

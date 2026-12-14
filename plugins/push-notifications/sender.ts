@@ -9,8 +9,6 @@ import { EnvHttpProxyAgent, fetch as undiciFetch } from "undici";
 import type { Dispatcher } from "undici";
 import { z } from "zod";
 import {
-  CLIENT_NOTIFICATION_CHANNEL,
-  CLIENT_NOTIFICATION_DISMISS_CHANNEL,
   deliveryChannelSchema,
   NOTIFICATION_BODY_MAX_LENGTH,
   NOTIFICATION_TITLE_MAX_LENGTH,
@@ -233,6 +231,8 @@ export interface PushSender {
 }
 
 export interface CreatePushSenderArgs {
+  notify(message: ClientNotification): Promise<void>;
+  dismiss(message: ClientNotificationDismissal): Promise<void>;
   threads: Threads;
   bb: BbPluginApi;
   subscriptions: PushSubscriptionStore;
@@ -692,7 +692,7 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
         channel !== "mobile",
     );
     if (channels.length > 0) {
-      bb.realtime.publish(CLIENT_NOTIFICATION_CHANNEL, {
+      await args.notify({
         ...notification.message,
         channels,
       } satisfies ClientNotification);
@@ -752,7 +752,7 @@ export function createPushSender(args: CreatePushSenderArgs): PushSender {
     const key = `${DELIVERED_THREAD_KEY_PREFIX}${threadId}`;
     if ((await bb.storage.kv.get<unknown>(key)) === undefined) return;
     await bb.storage.kv.delete(key);
-    bb.realtime.publish(CLIENT_NOTIFICATION_DISMISS_CHANNEL, {
+    await args.dismiss({
       threadId,
     } satisfies ClientNotificationDismissal);
     const rows = await subscriptions.list();

@@ -351,8 +351,42 @@ describe("legacy vendored SDK layout", () => {
 });
 
 describe("Next packaging", () => {
+  it("keeps the earlier server-only definePlugin floor for an older SDK pin", async () => {
+    await writeManifest({
+      name: "bb-plugin-notes",
+      version: "1.0.0",
+      engines: { bbPluginSdk: ">=0.6.272" },
+      bb: {
+        name: "Notes",
+        description: "Notes plugin",
+        branding: { icon: "Zap" },
+        server: "server.ts",
+      },
+      dependencies: { "@get-bb/plugin-sdk": "0.6.312" },
+    });
+    await writeFile(
+      join(rootDir, "server.ts"),
+      'import {definePlugin, logger} from "@get-bb/plugin-sdk/next";export default definePlugin({inject:{logger},apply(){}});',
+    );
+    await runCommand(["plugin", "doctor", rootDir, "--json"], register);
+    expect(
+      JSON.parse(collectLogPayloads(vi.mocked(console.log))[0] ?? ""),
+    ).toMatchObject({ ok: true, minimumNextSdk: "0.6.272" });
+  });
+
   it.each([
     ["remote", "0.6.269"],
+    ["command as current", "0.6.314", "/app"],
+    ["threadAction as current", "0.6.314", "/app"],
+    ["command, messageDirective as current", "0.6.315", "/app"],
+    ["codeFenceRenderer as current", "0.6.315", "/app"],
+    ["composerCustomization as current", "0.6.316", "/app"],
+    ["messageDirective, composerCommand as current", "0.6.316", "/app"],
+    ["sidebarFooter as current", "0.6.317", "/app"],
+    ["definePlugin as entry", "0.6.313"],
+    ["state", "0.6.311"],
+    ["observable", "0.6.311"],
+    ["defineService", "0.6.311"],
     ["stream", "0.6.271"],
     ["defineClientService", "0.6.271"],
     ["legacy as oldApi", "0.6.272"],
@@ -386,6 +420,8 @@ describe("Next packaging", () => {
     ["platform", "0.6.303", "/system"],
     ["aiServices", "0.6.304", "/system"],
     ["machineEnvironment", "0.6.304", "/system"],
+    ["realtime", "0.6.306", "/realtime"],
+    ["defineChannel", "0.6.309", "/realtime"],
     ["navigation", "0.6.273", "/app"],
   ])(
     "requires the SDK for a shared %s declaration",

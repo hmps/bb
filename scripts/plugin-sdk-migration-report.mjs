@@ -8,11 +8,7 @@ const runtimes = ["server", "app", "host"];
 const entries = [];
 
 function inspectEntry(path, runtime) {
-  const helper = {
-    server: "definePlugin",
-    host: "defineHostPlugin",
-    app: "defineAppPlugin",
-  }[runtime];
+  const helper = "definePlugin";
   const source = ts.createSourceFile(
     path,
     readFileSync(path, "utf8"),
@@ -36,6 +32,7 @@ function inspectEntry(path, runtime) {
       ![
         "@get-bb/plugin-sdk/next",
         "@get-bb/plugin-sdk/next/app",
+        "@get-bb/plugin-sdk/next/realtime",
         "@get-bb/plugin-sdk/next/system",
       ].includes(item.moduleSpecifier.text) ||
       item.importClause?.isTypeOnly
@@ -136,8 +133,23 @@ function inspectEntry(path, runtime) {
       );
     }
   }
+  let target = "server";
   properties(entry.arguments[0], (name, value) => {
+    if (name === "runtime") {
+      const mode = resolveLocal(value);
+      target = mode && ts.isStringLiteral(mode) ? mode.text : null;
+    }
     if (name !== "inject") return;
+    const list = resolveLocal(value);
+    if (list && ts.isArrayLiteralExpression(list)) {
+      for (const item of list.elements) {
+        const token = resolveLocal(item);
+        if (token && ts.isStringLiteral(token))
+          capabilities.add("@bb/" + token.text);
+        else if (!token || ts.isSpreadElement(token)) review = true;
+      }
+      return;
+    }
     properties(value, (_alias, token) => {
       const resolved = resolveLocal(token);
       if (resolved && ts.isStringLiteral(resolved)) {
@@ -169,6 +181,7 @@ function inspectEntry(path, runtime) {
           "platform",
           "aiServices",
           "machineEnvironment",
+          "realtime",
           "agents",
           "environments",
           "logger",
@@ -188,6 +201,7 @@ function inspectEntry(path, runtime) {
         review = true;
     });
   });
+  if (target !== runtime) return { kind: "review", usesLegacy: null };
   return {
     kind: "context-preview.1",
     capabilities: [...capabilities].sort(),

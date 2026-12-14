@@ -1,6 +1,7 @@
 import {
-  navigate,
   defineSlot,
+  command,
+  threadAction,
   type AppSlots,
   threadContextItem,
   threadInfoRow,
@@ -8,17 +9,9 @@ import {
   appOverlay,
   tab,
 } from "@get-bb/plugin-sdk/next/app";
-import {
-  legacy,
-  slots,
-  threads,
-  environments,
-  defineAppPlugin,
-  type AppOutlet,
-} from "@get-bb/plugin-sdk/next";
+import { definePlugin, type AppOutlet } from "@get-bb/plugin-sdk/next";
 import { useState } from "react";
 import {
-  type PluginAppBuilder,
   experimental_lazy,
   experimental_THREAD_INFO_ROW_GROUPS,
   experimental_THREAD_INFO_SECTION_GROUPS,
@@ -62,15 +55,15 @@ const diffActions = defineSlot<{ environmentId: string }>(
   "bb--git:diff-actions",
 );
 
-export default defineAppPlugin({
-  inject: { navigation: navigate, legacy, slots, threads, environments },
+export default definePlugin({
+  runtime: "app",
+  inject: ["navigate", "slots", "threads", "environments"],
   apply(ctx) {
-    registerGit(ctx.legacy, ctx.slots, ctx.slots.declare(diffActions));
+    registerGit(ctx.slots, ctx.slots.declare(diffActions));
   },
 });
 
 function registerGit(
-  app: PluginAppBuilder,
   ui: AppSlots,
   Actions: AppOutlet<{ environmentId: string }>,
 ) {
@@ -79,7 +72,7 @@ function registerGit(
       default: module.createDiffTab(Actions),
     })),
   );
-  app.commands.register({
+  ui.register(command, {
     id: TOGGLE_DIFF_COMMAND_ID,
     title: "Toggle diff",
     defaultShortcut: { key: "d", mod: true },
@@ -161,7 +154,7 @@ function registerGit(
     },
     card: { row: GitChangesContextCardRow },
   });
-  app.slots.experimental_threadAction(commitThreadAction);
+  ui.register(threadAction, commitThreadAction);
   ui.register(appOverlay, {
     id: "commit-dialog",
     component: CommitDialogOverlay,

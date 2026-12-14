@@ -18,6 +18,101 @@ For all Next APIs, the `/next` import path marks the preview. Use unprefixed
 names for exports, members, options and events. Keep audit entries until
 stabilization. Existing contracts accessed through `ctx.legacy` do not change.
 
+## Palette commands and thread actions (SDK 0.6.314)
+
+Import command and threadAction from @get-bb/plugin-sdk/next/app. Inject slots and use ctx.slots.register(command, registration) or ctx.slots.register(threadAction, registration). Use keyScope: "pluginPage" for a page-only shortcut. A thread action reads { threadIds, threads } in useData and returns data for item and bulkItem.
+
+The existing collector owns duplicate IDs, shortcut rules and header placement. Command callbacks receive threadId, projectId and the focused panel. Thread actions receive the panel, data and thread or selection. These are partial mappings: callbacks do not receive the V1 SDK, navigation, composer or thread requests. Audit focused-surface access and retained callbacks before expanding the contract.
+
+Docs: client-context.md.
+
+## Message renderers (SDK 0.6.315)
+
+Import messageDirective and codeFenceRenderer from @get-bb/plugin-sdk/next/app. Inject slots, then call ctx.slots.register(messageDirective, { id, component }) or ctx.slots.register(codeFenceRenderer, { id, languages, component }). Treat message content as untrusted. Render Original for a fence you cannot display.
+
+The existing host handles directive names, language conflicts, streaming updates and fallback. Check streaming identity and selection when stabilizing these targets.
+
+Docs: client-context.md.
+
+## Composer customization and commands (SDK 0.6.316)
+
+Import composerCustomization and composerCommand from @get-bb/plugin-sdk/next/app. Inject slots and call ctx.slots.register(composerCustomization, { id, plusMenu, popups }) or ctx.slots.register(composerCommand, { id, title, run }). Both menu and command handlers receive { composer } for the editor handling the action. Use composer.replace(update) or composer.openPopup(id) on that handle.
+
+These partial adapters share command IDs, popup IDs, scopes and validation with V1. The handling composer exposes draft editing, focus and popup controls, not the browser SDK, navigation or submission. Audit additional editor operations before widening it. Use the separately injected composer service for entry-level actions.
+
+Docs: client-context.md.
+
+## Sidebar footer contributions (SDK 0.6.317)
+
+Import sidebarFooter from @get-bb/plugin-sdk/next/app and inject slots. Register a disclosure with ctx.slots.register(sidebarFooter, { kind: "disclosure", id, label, icon, component }) and keep its open, close and toggle controls. For a button use kind: "action" with onActivate instead of component.
+
+Both V1 footer paths use the same host namespace. These mappings are partial: actions get the focused panel and openPluginDetails, not a browser SDK. Audit the callback scope and controller lifetime before stabilization.
+
+Docs: client-context.md.
+
+## Observed read refresh (SDK 0.6.320)
+
+`ObservedRead.refresh()` targets one live input or key. Setup is synchronous;
+call refresh again when an asynchronous source is actually ready. Audit the
+extra post-setup read cost and mixed-client alias handling before stabilization.
+Docs: backend-context.md and packages/plugin-sdk/README.md.
+
+## Optional server integration (SDK 0.6.319)
+
+`ctx.inject([notes], child => { ... })` follows committed local providers,
+not RPC availability. The callback and optional returned cleanup are synchronous.
+Audit cleanup errors, service shape mismatch and alias collisions before stabilization.
+Docs: backend-context.md.
+
+## Server identity and install (SDK 0.6.318)
+
+A server Context has a read-only `ctx.pluginId` even with no grants.
+Register `ctx.on("plugin/install", handler)` or `ctx.once` for one-time
+user installation. Both use the existing ordered install handlers, not a
+broadcast. The handler takes no arguments and may return a promise.
+
+Before stabilizing, verify renamed installations, collisions with service
+events and cancellation during a slow install. Keep V1 ordering, failure
+isolation and timeout behavior.
+
+Docs: backend-ui-lifecycle.md and backend-context.md.
+
+## Context plugins (SDK 0.6.313)
+
+`definePlugin` now covers all three preview entry lifetimes. The default
+is server; `runtime: "app"` and `"host"` select app collection and worker
+setup. Shared plugins (`runtime: "shared"`, `ctx.use`) see the explicitly
+injected command/event subset, not local methods, live state or parent
+capabilities. The returned disposer aborts the child. Audit parent
+retirement, repeated mounting and mixed-version consumers before stabilizing.
+
+`ServerInjection` and `AppInjection` enumerate product tokens. List injection
+normalizes short names and literal service keys to the existing ABI. Explicit
+maps remain for aliases. Audit alias collisions, hidden host capabilities and
+the distinction between required local services and projected RPC clients.
+
+`Events` augments private `local/name` hooks; `on`, `once`, `emit`, `parallel`,
+`serial`, `bail` and `waterfall` belong to one activation. Lifecycle and
+resource listeners now use slash names. For service signals the publisher
+declares `provides` and emits a validated event; declared server readers
+and its app use `on` or `once`. Only the explicitly projected occurrence
+crosses the wire. Review ordering, schema drift, observer errors, lifecycle
+and service namespace conflicts, and staged/retired delivery. The old app
+and server binding methods stay for compiled bundles, not preview source.
+
+Docs: backend-context.md, client-context.md, distribution.md, resources.md;
+[plugin reference](plugin-sdk-framework/authoring.md). Earlier audit
+sections describe their respective releases, not additional supported APIs.
+
+## Preview source reduction (SDK 0.6.312)
+
+Historical audit entries below describe the version introduced, not exported
+aliases. The preview now uses service state and publication refresh instead
+of stream/invalidate/whileObserved, one defineService for app models,
+ctx.on for resource and connection events, and service events instead of
+/next/realtime. Audit subscription isolation, owner lifetime, and old bundle
+support before stabilization. Docs: resources.md and client-context.md.
+
 ## Server Context preview (@get-bb/plugin-sdk/next)
 
 `definePlugin` opts one server entry into `apiVersion: "context-preview.1"`.
@@ -38,7 +133,7 @@ This does not promise compatibility across preview revisions.
 
 ## hosts resources (@get-bb/plugin-sdk/next, SDK 0.6.279)
 
-Use ctx.hosts.list(), ctx.hosts.byId(id).get() and ctx.hosts.onChange(listener) for machine changes and reconnects. Return the disposer from a scoped effect. In an app, useObserve(ctx.hosts.byId(id).observe()) reads a host from the live host list. Only ready snapshots have non-null data. Verify caller scope, ownership, cancellation and app cache release.
+Use ctx.hosts.list(), ctx.hosts.byId(id).get() and ctx.on('host.changed', listener) for machine changes and reconnects. Return the disposer from a scoped effect. In an app, useObserve(ctx.hosts.byId(id).observe()) reads a host from the live host list. Only ready snapshots have non-null data. Verify caller scope, ownership, cancellation and app cache release.
 
 ## environments resources (@get-bb/plugin-sdk/next, SDK 0.6.280)
 
@@ -140,6 +235,34 @@ Inject platform from /next/system on the server for explicit administrative oper
 
 Server-only tokens from /next/system: aiServices has list, select, test and transcribe({ file, signal }); machineEnvironment has list, set, remove and replace. They are separate from system reads and platform operations. Machine environment values remain redacted on reads.
 
+## Resource change listeners (SDK 0.6.305)
+
+Use onChange(listener, options?) on injected server threads, projects, environments, hosts and system. Filter with threadId, projectId, environmentId or hostId on the respective resource. system.onConfigChange listens only for configuration changes. Pass a signal for a shorter lifetime or call the returned stop function.
+
+## Connection lifecycle (SDK 0.6.306)
+
+Inject realtime from /next/realtime on the server for onConnection(listener, { signal }). Inspect state and reconnected separately. For host invalidation, hosts.onChange already includes a reconnected event; do not install a second connection listener.
+
+## Observed stream producers (SDK 0.6.307)
+
+After ctx.provide(service, methods), register ctx.whileObserved(service, method, ({ input, signal }) => cleanup). The first watcher starts the producer and the last one aborts its signal. For a keyed stream, use { key, signal } instead. Registration does not start work.
+
+## Input-scoped stream invalidation (SDK 0.6.308)
+
+ctx.invalidate(service, method, input) refreshes a single wire input, or intersecting keys for a keyed stream. Omit input to refresh the whole method. Use stream({ keyed: true, input, output }) for keys-array reads returning a record.
+
+## Plugin-owned transient events (SDK 0.6.309)
+
+Import defineChannel and realtime from /next/realtime. Share a channel declared with defineChannel(name, schema). Inject realtime explicitly: await ctx.realtime.publish(channel, value) on the server; ctx.realtime.on(channel, listener) in the app returns a stop function. Use streams for durable state.
+
+## Service events and change listeners (SDK 0.6.310)
+
+Use ctx.on with thread.changed, project.changed, environment.changed, host.changed, system.changed, system.configChanged with the corresponding injected capability. Connection lifecycle uses connection.changed without product injection from SDK 0.6.312. Declare service events with defineService(key, methods, { events }). The owner calls await ctx.emit(service, name, payload); its app calls ctx.remote.alias.$on(name, handler).
+
+## Observable service state (SDK 0.6.311)
+
+Declare state({ input, output }) next to remote methods. Implement a null-input member with observable(initial), or supply { read, watch } for externally owned data. The app calls useObserve(ctx.remote.alias.member(input)); no request starts during render. Use defineService<Model>(key) for app-local models.
+
 ## Observable app threads (@get-bb/plugin-sdk/next, SDK 0.6.277)
 
 The app `threads` token exposes `AppThreads.byId` and `AppThread.observe`
@@ -187,11 +310,13 @@ workers, async setup during shutdown and schedule status on cancellation.
 
 ## Typed remote services (@get-bb/plugin-sdk/next)
 
-`defineRemote` maps aliases to existing contract methods. `Context.remote`
-implements `Remote.connect` and `Remote.discover` over the entry's scoped
-SDK. Provider Usage consumes v1 sources without requiring their migration.
-Git and the thread checkout display reuse one descriptor with the existing
-keyed query owner. No new RPC routes or automatic service publication.
+SDK 0.6.321: one `defineService` contract for injection,
+`Context.discover` and `Remote.connect`. Owner-free namespaces are
+discovery-only. Discovery selects a single projected wire method; other
+methods can fail independently. Provider Usage reuses each discovered
+client against V1 sources. Workflows checks the selected owner's ID before
+reading. Old compiled adapters retain `defineRemote` and `remotes` support.
+No new RPC routes, implicit fallback or automatic service publication.
 
 Docs: backend-context.md → Typed remote calls; Plugin Guide → Server
 Context preview. Before stabilization audit reserved aliases, compatibility
@@ -238,7 +363,7 @@ input stability, slot aliases and cross-bundle prop compatibility.
 
 `defineService` groups `local` and `remote` methods. `Context.provide`
 publishes projected methods via the same RPC registrar as legacy handlers.
-Server and app `remotes` declarations mount generation-scoped clients.
+App injection and explicit server RPC mount generation-scoped clients.
 Local injection still controls activation; remote namespaces do not.
 Keep Awake and Provider Retry preserve existing method names.
 

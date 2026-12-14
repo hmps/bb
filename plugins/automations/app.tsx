@@ -3,7 +3,7 @@ import {
   experimental_THREAD_INFO_SECTION_GROUPS,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
-import { composerCustomization } from "./composer";
+import { composerCustomization as automationMenu } from "./composer";
 import { PANEL_PATH, parseSubPath, useAutomation } from "./automation-route.js";
 
 const loadPanel = () => import("./panel.js");
@@ -31,18 +31,17 @@ function useAutomationsPageTitle({ subPath }: PluginNavPanelProps) {
     : { title: subPath === "browse" ? "Browse" : "Installed" };
 }
 
-import { defineAppPlugin, legacy, slots } from "@get-bb/plugin-sdk/next";
+import { definePlugin } from "@get-bb/plugin-sdk/next";
 import {
-  navigate,
+  composerCustomization,
   navigation,
-  composer,
   threadInfoSection,
 } from "@get-bb/plugin-sdk/next/app";
-export default defineAppPlugin({
-  inject: { legacy, slots, navigate, composer },
+export default definePlugin({
+  runtime: "app",
+  inject: ["slots", "navigate", "composer"],
   apply(ctx) {
-    const app = ctx.legacy;
-    app.composer.customize(composerCustomization);
+    ctx.slots.register(composerCustomization, automationMenu);
     ctx.slots.register(navigation, {
       id: "automations",
       title: "Automations",

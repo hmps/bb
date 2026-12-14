@@ -4,14 +4,13 @@ import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import * as v from "valibot";
 import {
-  defineAppPlugin,
+  definePlugin,
   threads,
   hosts,
   type ThreadSnapshot,
   defineService,
   slots,
-  legacy,
-  stream,
+  state,
   remote,
   type StreamSnapshot,
 } from "../../next.js";
@@ -30,7 +29,8 @@ import { loadPluginApp, renderSlot } from "../app.js";
 afterEach(cleanup);
 
 it("injects read-only app products only under declared names", async () => {
-  const entry = defineAppPlugin({
+  const entry = definePlugin({
+    runtime: "app",
     inject: { machines: hosts },
     apply(ctx) {
       expect(ctx).not.toHaveProperty("hosts");
@@ -61,7 +61,7 @@ it("injects read-only app products only under declared names", async () => {
 });
 
 const tasks = defineService("tasks:data", {
-  count: stream({ input: v.object({ list: v.string() }), output: v.number() }),
+  count: state({ input: v.object({ list: v.string() }), output: v.number() }),
   clear: remote({ input: v.null(), output: v.boolean() }),
 });
 
@@ -74,9 +74,9 @@ it("binds nested components to each mount, keeps equivalent inputs subscribed an
         ? 2
         : 1,
   );
-  const entry = defineAppPlugin({
-    inject: { ui: slots },
-    remotes: { tasks },
+  const entry = definePlugin({
+    runtime: "app",
+    inject: { ui: slots, tasks },
     apply(ctx) {
       ctx.ui.register(navigation, {
         id: "counts",
@@ -97,15 +97,17 @@ it("binds nested components to each mount, keeps equivalent inputs subscribed an
       </>
     );
   }
+  const renders = vi.fn();
   function Count({ list }: { list: string }) {
     const ctx = useBB();
     expectTypeOf(ctx).not.toHaveProperty("legacy");
     expectTypeOf(ctx).not.toHaveProperty("slots");
     expectTypeOf(ctx.ui.register).toBeFunction();
-    const value = useObserve(ctx.remote.tasks.count, { list });
+    const value = useObserve(ctx.tasks.count({ list }));
+    renders(list, value.status);
     expectTypeOf(value).toEqualTypeOf<StreamSnapshot<number>>();
     return (
-      <button onClick={() => void ctx.remote.tasks.clear()}>
+      <button onClick={() => void ctx.tasks.clear()}>
         {value.status === "ready" ? value.data : value.status}
       </button>
     );
@@ -136,14 +138,21 @@ it("binds nested components to each mount, keeps equivalent inputs subscribed an
   const replacement = renderSlot(second.navPanels[0]!, { subPath: "" });
   await replacement.findByText("3");
   expect(other).toHaveBeenCalledOnce();
+  expect(renders.mock.calls).toEqual(
+    ["old", "new", "old"].flatMap((list) => [
+      [list, "loading"],
+      [list, "ready"],
+    ]),
+  );
 });
 
 it("rejects foreign outlets and collisions across both registration paths", async () => {
   const actions = defineSlot<{ id: string }>("owner:actions");
   await expect(
     loadPluginApp(
-      defineAppPlugin({
-        inject: { slots },
+      definePlugin({
+        runtime: "app",
+        inject: ["slots"],
         apply(ctx) {
           ctx.slots.declare(actions);
         },
@@ -153,8 +162,9 @@ it("rejects foreign outlets and collisions across both registration paths", asyn
   ).rejects.toThrow(/owned slot/);
   await expect(
     loadPluginApp(
-      defineAppPlugin({
-        inject: { slots, legacy },
+      definePlugin({
+        runtime: "app",
+        inject: ["slots", "legacy"],
         apply(ctx) {
           const section = { id: "same", component: () => null };
           ctx.legacy.slots.settingsSection(section);
@@ -166,8 +176,9 @@ it("rejects foreign outlets and collisions across both registration paths", asyn
 });
 
 it("reuses native field validation and does not give a slot another entry's dependencies", async () => {
-  const entry = defineAppPlugin({
-    inject: { slots },
+  const entry = definePlugin({
+    runtime: "app",
+    inject: ["slots"],
     apply(ctx) {
       ctx.slots.register(navigation, {
         id: "tasks",
@@ -203,7 +214,8 @@ it("reuses native field validation and does not give a slot another entry's depe
 });
 
 it("observes only declared app handles and releases on unmount", async () => {
-  const entry = defineAppPlugin({
+  const entry = definePlugin({
+    runtime: "app",
     inject: { work: threads, slots },
     apply(ctx) {
       expect(ctx).not.toHaveProperty("threads");

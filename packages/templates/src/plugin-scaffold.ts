@@ -788,7 +788,7 @@ function componentsJsonSource(bbVersion: string): string {
 }
 
 function todoContractSource(id: string) {
-  return `import { defineService, remote, stream } from "@get-bb/plugin-sdk/next";
+  return `import { defineService, remote, state } from "@get-bb/plugin-sdk/next";
 import * as v from "valibot";
 
 const todoSchema = v.object({
@@ -800,7 +800,7 @@ const todoSchema = v.object({
 export type Todo = v.InferOutput<typeof todoSchema>;
 
 export const todoService = defineService("${id}:todos", {
-  list: stream({
+  list: state({
     method: "todos_list",
     input: v.null(),
     output: v.object({ todos: v.array(todoSchema) }),
@@ -840,15 +840,15 @@ ${
 // The example is a todo list. One store in ${api}.storage.kv serves three
 // surfaces: the Example todos page (app.tsx, over RPC), the \`bb ${id}\` CLI
 // command (below), and the skill in skills/example-todos/SKILL.md that tells
-// agents how to use that command. A write from any surface ${next ? "invalidates the list so" : "publishes a realtime signal so"}
+// agents how to use that command. A write from any surface ${next ? "updates the observable list so" : "publishes a realtime signal so"}
 // every open page refetches.
 import { randomUUID } from "node:crypto";
 ${
   next
-    ? `import { definePlugin, cli, logger, settings, storage, type Context } from "@get-bb/plugin-sdk/next";
+    ? `import { definePlugin, observable, type Context } from "@get-bb/plugin-sdk/next";
 import { todoService, type Todo } from "./todos";
 
-const inject = { cli, logger, settings, storage } as const;
+const inject = ["cli", "logger", "settings", "storage"] as const;
 export default definePlugin({ inject, apply });
 
 async function apply(ctx: Context<typeof inject>) {
@@ -913,7 +913,7 @@ export default async function plugin(bb: BbPluginApi) {
     await ${api}.storage.kv.set("todos", todos);
     ${
       next
-        ? 'ctx.invalidate(todoService, "list");'
+        ? "items.set({ todos: showDone ? todos : todos.filter(todo => !todo.done) });"
         : `// Ephemeral broadcast to every connected client; nothing is persisted.
     bb.realtime.publish(TODOS_CHANGED, { count: todos.length });`
     }
@@ -949,8 +949,8 @@ export default async function plugin(bb: BbPluginApi) {
     return true;
   }
 
-  ${next ? "ctx.provide(todoService, {" : "bb.rpc.register(rpcContract, {"}
-    ${next ? "list" : "todos_list"}: async () => ({ todos: await listTodos() }),
+  ${next ? "const items = observable({ todos: await listTodos() });\n  ctx.provide(todoService, {" : "bb.rpc.register(rpcContract, {"}
+    ${next ? "list: items," : "todos_list: async () => ({ todos: await listTodos() }),"}
     ${next ? "add" : "todos_add"}: ({ title }) => addTodo(title),
     ${next ? "setDone" : "todos_set_done"}: async ({ id, done }) => {
       const todo = await setTodoDone(id, done);
@@ -1061,7 +1061,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   ${
     next
-      ? `// For a worker, also import and inject background (SDK 0.6.274+).
+      ? `// For a worker, add "background" to inject.
   // ctx.background.service("worker", async (run) => {
   //   while (!run.signal.aborted) {
   //     ctx.logger.info("worker running");
@@ -1108,7 +1108,7 @@ import { ${next ? "" : "useCallback, useEffect, "}useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 ${
   next
-    ? `import { defineAppPlugin, slots, type AppOutlet } from "@get-bb/plugin-sdk/next";
+    ? `import { definePlugin, type AppOutlet } from "@get-bb/plugin-sdk/next";
 import { defineSlot, navigation } from "@get-bb/plugin-sdk/next/app";
 import { createContextHook, useObserve } from "@get-bb/plugin-sdk/next/react";
 import { todoService, type Todo } from "./todos";`
@@ -1126,12 +1126,12 @@ ${
     ? `const useBB = createContextHook<typeof app>();
 
 function useTodos() {
-  const { remote } = useBB();
-  const list = useObserve(remote.todos.list);
+  const { todos } = useBB();
+  const list = useObserve(todos.list());
   const [failure, setFailure] = useState<string | null>(null);
   const report = (cause: unknown) => setFailure(cause instanceof Error ? cause.message : String(cause));
   return {
-    rpc: remote.todos,
+    rpc: todos,
     todos: list.status === "ready" ? list.data.todos : null,
     error: list.status === "error" ? list.error.message : failure,
     report,
@@ -1313,9 +1313,9 @@ ${
   next
     ? `const extras = defineSlot<{ count: number }>("${id}:extras");
 
-const app = defineAppPlugin({
-  inject: { slots },
-  remotes: { todos: todoService },
+const app = definePlugin({
+  runtime: "app",
+  inject: ["slots", todoService],
   apply(ctx) {
     const Extras = ctx.slots.declare(extras);
     ctx.slots.register(navigation, {

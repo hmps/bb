@@ -1,18 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { PluginCliError, cliCommand, defineCli } from "@get-bb/plugin-sdk";
-import {
-  definePlugin,
-  background,
-  cli,
-  settings,
-  threads,
-  legacy,
-  type Context,
-} from "@get-bb/plugin-sdk/next";
+import { definePlugin, type Context } from "@get-bb/plugin-sdk/next";
 import { z } from "zod";
 import {
   addPushSubscriptionInputSchema,
-  CLIENT_NOTIFICATION_CHANNEL,
+  notifications,
   clientChannelSchema,
   DEFAULT_EXPO_PUSH_URL,
   DEVICE_LABEL_MAX_LENGTH,
@@ -124,15 +116,23 @@ function formatSent(channels: readonly DeliveryChannel[]): string {
   return `Sent to ${channels.join(", ")}`;
 }
 
-export const inject = { background, cli, settings, threads, legacy } as const;
+export const provides = { delivery: notifications };
+export const inject = [
+  "background",
+  "cli",
+  "settings",
+  "threads",
+  "legacy",
+] as const;
 
 export function createPushNotificationsApply(
   options: PushNotificationsPluginOptions = {},
 ) {
   return async function pushNotificationsPlugin(
-    ctx: Context<typeof inject>,
+    ctx: Context<typeof inject, typeof provides>,
   ): Promise<void> {
     const bb = ctx.legacy;
+    ctx.provide("delivery", {});
     const settings = ctx.settings.define({
       mobileEnabled: {
         type: "boolean",
@@ -217,6 +217,8 @@ export function createPushNotificationsApply(
       ...(options.createId === undefined ? {} : { createId: options.createId }),
     });
     const sender = createPushSender({
+      notify: (message) => ctx.emit("delivery/received", message),
+      dismiss: (message) => ctx.emit("delivery/dismissed", message),
       bb,
       threads: ctx.threads,
       subscriptions,
@@ -270,7 +272,7 @@ export function createPushNotificationsApply(
       if (!(channel === "web" ? config.webEnabled : config.desktopEnabled)) {
         throw new Error(`${channel} notifications are disabled`);
       }
-      bb.realtime.publish(CLIENT_NOTIFICATION_CHANNEL, {
+      await ctx.emit("delivery/received", {
         id: randomUUID(),
         title: "bb notifications are working",
         body: "You’ll be notified when a thread needs your attention.",
@@ -596,22 +598,22 @@ export function createPushNotificationsApply(
       }),
     );
 
-    ctx.on("interaction.pending", (payload) => {
+    ctx.on("interaction/pending", (payload) => {
       sender.onInteractionPending(payload);
     });
-    ctx.on("thread.idle", (payload) => {
+    ctx.on("thread/idle", (payload) => {
       sender.onThreadIdle(payload);
     });
-    ctx.on("thread.failed", (payload) => {
+    ctx.on("thread/failed", (payload) => {
       sender.onThreadFailed(payload);
     });
-    ctx.on("thread.read", (payload) => {
+    ctx.on("thread/read", (payload) => {
       sender.onThreadRead(payload);
     });
-    ctx.on("thread.parentChanged", ({ thread }) =>
+    ctx.on("thread/parentChanged", ({ thread }) =>
       preferences.publishSubtree(thread.id),
     );
-    ctx.on("thread.unarchived", ({ thread }) =>
+    ctx.on("thread/unarchived", ({ thread }) =>
       preferences.publishSubtree(thread.id),
     );
     ctx.background.schedule("expo-receipts", "*/5 * * * *", (run) =>
@@ -625,4 +627,8 @@ export function createPushNotificationsApply(
   };
 }
 
-export default definePlugin({ inject, apply: createPushNotificationsApply() });
+export default definePlugin({
+  inject,
+  provides,
+  apply: createPushNotificationsApply(),
+});

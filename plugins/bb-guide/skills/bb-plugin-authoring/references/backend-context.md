@@ -2,37 +2,35 @@
 
 ## Server Context preview
 
-Keep the existing factory or opt in just `bb.server`. Install `@get-bb/plugin-sdk`
-and set `engines.bbPluginSdk` to `>=0.6.304` for all tokens below. The build bundles
-the helper; this is a server-local API, not an RPC transport or install dependency.
-
-**SDK 0.6.272 changes the preview source API.** Declare dependencies per entry.
-Aliases name context properties; undeclared services are absent at runtime.
-Already-built entries retain their bundled helpers. Most tokens come from
-`@get-bb/plugin-sdk/next`. Import `systemSettings`, `platform`, `aiServices` and
-`machineEnvironment` from `/next/system` (server only). Import `mentions`,
-`interactions`, `sidebar`, `dialogs`, `navigate` and `composer` from `/next/app`.
+Keep the existing factory or opt in just `bb.server`. Set
+`engines.bbPluginSdk` to `>=0.6.313` when rebuilding with `definePlugin`.
+Declare dependencies per entry. Undeclared services are absent at runtime.
+Use names in a list, or tokens from `@get-bb/plugin-sdk/next` for aliases.
+System-only tokens come from `/next/system`; UI tokens from `/next/app`.
+See client-context.md for shared readers, private hooks and named events.
 
 | Entry  | Available tokens                                                                                                                                                                                                                                                                                                      |
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Server | `platform`, `machineEnvironment`, `aiServices`, `systemSettings`, `preferences`, `system`, `terminals`, `files`, `workspace`, `mentions`, `interactions`, `sidebar`, `dialogs`, `providers`, `agents`, `logger`, `settings`, `storage`, `cli`, `background`, `hosts`, `environments`, `projects`, `threads`, `legacy` |
-| App    | `preferences`, `system`, `terminals`, `workspace`, `sidebar`, `dialogs`, `navigate`, `composer`, `slots`, `legacy`                                                                                                                                                                                                    |
+| App    | `hosts`, `environments`, `projects`, `providers`, `threads`, `preferences`, `system`, `terminals`, `workspace`, `sidebar`, `dialogs`, `navigate`, `composer`, `slots`, `legacy`                                                                                                                                       |
 | Host   | `paths` on the worker; `legacy` on the individual call                                                                                                                                                                                                                                                                |
 
-Use `inject: { storage, bb: legacy }` for `ctx.storage` and `ctx.bb`.
+Use `inject: ["storage", "logger"]` to bind `ctx.storage` and `ctx.logger`.
+For aliases, use `inject: { storage, bb: legacy }` for `ctx.storage` and `ctx.bb`.
 Prefer narrower tokens. Inject `cli` to call `ctx.cli.register(defineCli(...))`.
-Service registration, lifecycle, remote namespaces and observation remain
-framework operations, not core dependencies.
+
+For `ctx.pluginId` and `plugin/install`, require SDK 0.6.318+.
+See backend-ui-lifecycle.md for an example.
 
 For a separate server entry function use
-`const inject = { legacy, logger } as const` and type its parameter as
+`const inject = ["legacy", "logger"] as const` and type its parameter as
 `Context<typeof inject>`. Pass that same `inject` to `definePlugin`.
 Shared services keep their normal plugin-qualified keys. Built-in tokens
 are bound to the consumer, not a global plugin. They appear as `@bb/...`
 in `bb plugin graph` but cannot wait on another plugin.
 
 The `/next` path marks the entire preview. Use plain names throughout:
-`ctx.on("thread.settled", handler)`, `ctx.storage.directory()`, and
+`ctx.on("thread/settled", handler)`, `ctx.storage.directory()`, and
 `settings.set(values)` on a handle from `ctx.settings.define(...)`.
 Setting descriptors use `schema`, `multiline` and `optionLabels`. Only
 `ctx.legacy` uses the original API names.
@@ -77,7 +75,7 @@ export default definePlugin({
   inject: { logger, greeting: "greeter:greeting" },
   async apply(ctx) {
     ctx.logger.info(await ctx.greeting.greet("world"));
-    ctx.on("turn.failed", ({ threadId }) => ctx.logger.warn(threadId));
+    ctx.on("turn/failed", ({ threadId }) => ctx.logger.warn(threadId));
   },
 });
 ```
@@ -170,7 +168,7 @@ import {
 export default definePlugin({
   inject: { threads },
   apply(ctx) {
-    ctx.on("turn.failed", async (event) => {
+    ctx.on("turn/failed", async (event) => {
       if (
         event.attemptNumber !== 1 ||
         event.errorInfo?.category !== "overloaded"
@@ -271,7 +269,7 @@ controller and await `done`) or `await harness.runSchedule(name)`.
 
 SDK 0.6.269 adds a shared declaration for a local service and the subset
 of methods callable over RPC. No decorators or code generation are required.
-For observable `stream` reads and `ctx.invalidate` (SDK 0.6.271+), see
+For observable `state` reads and scoped refresh (SDK 0.6.311+), see
 [client services](client-context.md).
 Keep this file safe to import from any runtime: no server entry or Node code.
 The Next starter uses Valibot. Install it in `dependencies` for bundled
@@ -317,24 +315,26 @@ export default definePlugin({
 });
 ```
 
-A server plugin that needs local access can declare `inject: { notes }`
-then call `ctx.notes.reset()`. Optional consumers use `ctx.get(notes)` at
-the point of use. These use the normal Context dependency graph. The
-service key is owner-qualified and the only binding identity across bundles.
+SDK 0.6.320+: For state use `watch({input, refresh, signal})` (keyed: `key` instead).
+Subscribe synchronously; return cleanup. `refresh()` rereads this input or key.
+`ctx.get(notes)` is one lookup. SDK 0.6.319+: `ctx.inject([notes], child => { ... })` follows
+local providers. Synchronous setup can return cleanup. The child gets only
+declared services, on/once and signal. The parent stays up. Call the returned stop to detach.
 
-For an explicit RPC boundary, both `definePlugin` and `defineAppPlugin`
-accept `remotes: { notes }`. Use an alias to avoid collisions. The client
-gets only `count` and `read`; no transport setup or discovery is needed.
+Use `inject: { notes }` for a required local service on the server and
+for its projected methods in the app. Both use `ctx.notes`. Alias to avoid
+collisions. The app gets only `count` and `read`; no discovery is needed.
 
 ```ts
-import { defineAppPlugin } from "@get-bb/plugin-sdk/next";
+import { definePlugin } from "@get-bb/plugin-sdk/next";
 import { notes } from "./contract.js";
 
-export default defineAppPlugin({
-  remotes: { notebook: notes },
+export default definePlugin({
+  runtime: "app",
+  inject: { notebook: notes },
   apply(ctx) {
     ctx.effect("log-count", async () => {
-      console.log(await ctx.remote.notebook.count());
+      console.log(await ctx.notebook.count());
       return () => {};
     });
   },
@@ -357,7 +357,7 @@ export default defineAppPlugin({
   For null inputs call with no args or pass null before `{ signal }`.
   Handlers receive validated input and a `ServiceCall`; narrow with
   `call.kind === "remote"` to read the host's caller and user.
-- Remote aliases are scoped clients, not required local graph edges.
+- RPC clients are scoped to the entry, not required local graph edges.
   Unavailable providers fail at call time. Retained clients stop working
   when the consumer unloads. In an app, call from a component or effect,
   not during collection. Pass a narrower signal for component cleanup.
@@ -371,22 +371,22 @@ export default defineAppPlugin({
 
 ### Typed remote calls
 
-With SDK `>=0.6.264`, use `defineRemote` from `@get-bb/plugin-sdk/next` on
-an ordinary `defineRpcContract`. Keep the schemas in an independent module
-with no plugin entry or host imports. Map convenient names to **existing**
-wire names. The same contract still works with legacy `bb.rpc.register`.
+SDK `>=0.6.321`: use `defineService` for local injection and explicit RPC.
+For unknown providers, omit the owner. This makes a discovery-only
+contract. Default wire names here are `provider-usage.v1.listResources`
+and `provider-usage.v1.getResource`. Set `method` to override one.
 
 ```ts
-import { defineRemote, type Context } from "@get-bb/plugin-sdk/next";
-import { usageSourceRpcContract } from "./usage-source-contract.js";
+import { defineService, remote, type Context } from "@get-bb/plugin-sdk/next";
+import { list, get } from "./schemas.js";
 
-const usage = defineRemote(usageSourceRpcContract, {
-  listResources: "provider-usage.v1.listResources",
-  getResource: "provider-usage.v1.getResource",
+const usage = defineService("provider-usage.v1", {
+  listResources: remote(list),
+  getResource: remote(get),
 });
 
-async function list(ctx: Context, signal: AbortSignal) {
-  const sources = await ctx.remote.discover(usage, "listResources", { signal });
+async function inventories(ctx: Context, signal: AbortSignal) {
+  const sources = await ctx.discover(usage, { by: "listResources", signal });
   return Promise.allSettled(
     sources.map(async (source) => ({
       id: source.pluginId,
@@ -397,11 +397,12 @@ async function list(ctx: Context, signal: AbortSignal) {
 }
 ```
 
-For a known id, `ctx.remote.connect(pluginId, usage).getResource(input, { signal })`
-doesn't need discovery. Discovery lists only plugins publishing the requested
-method. It doesn't pin a provider or guarantee its other methods. Handle
-individual failures and rediscover on refresh. Neither operation exposes a
-local service. Only explicit RPC registration publishes a handler. The names
+With one projected method, use `ctx.discover(service)`. Discovery matches
+that wire name across owners (including V1) and exposes no local methods.
+Call follow-ups on the same client. Other methods can fail; handle
+individual failures and rediscover on refresh. For a known owner,
+`ctx.remote.connect(notes).read(input, { signal })` skips discovery.
+It does not add a local dependency. No automatic RPC fallback.
 `pluginId`, `displayName` and `then` are reserved on clients.
 
 Calls use the entry's existing SDK and caller identity. Pass JSON input (null
@@ -410,10 +411,8 @@ the schema's transformed value. It validates the response against its own
 schema. A caller signal cancels one operation; disposal cancels all of them.
 There are no implicit retries or provider selection.
 
-For reactive app reads, spread the descriptor into the existing query hook,
-e.g. `experimental_useRpcKeyedQuery({ ...gitRemote.status, pluginId, keys })`.
-This preserves the original contract, tags, watches and shared keyed cache.
-The descriptor does not require a server Context on either side.
+For existing V1 app hooks pass `{ contract, method, pluginId, keys }`
+directly to `experimental_useRpcKeyedQuery`. Use state for new observed reads.
 
 ## Host Context preview
 
@@ -425,10 +424,11 @@ independently installed plugins.
 
 ```ts
 // host.ts
-import { defineHostPlugin } from "@get-bb/plugin-sdk/next";
+import { definePlugin } from "@get-bb/plugin-sdk/next";
 import { hostContract, hostSignals } from "./contract.js";
 
-export default defineHostPlugin({
+export default definePlugin({
+  runtime: "host",
   contract: hostContract,
   signals: hostSignals,
   apply(ctx) {

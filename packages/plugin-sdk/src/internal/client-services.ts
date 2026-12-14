@@ -8,6 +8,10 @@ import type {
   StreamSnapshot,
 } from "../client.js";
 
+import { canonicalPluginReadInput } from "@bb/domain";
+import { pluginEvents } from "../plugin-events.js";
+import { mountServices } from "../service.js";
+import { eventChannel } from "./channels.js";
 type Listener = () => void;
 type Watch = (
   read: StreamRead,
@@ -80,9 +84,76 @@ export function createClientRegistry() {
       threads?: AppThreads,
       products: Partial<AppProducts> = {},
     ) {
+      const projections = new WeakMap<
+        object,
+        Map<string, Observable<StreamSnapshot<unknown>>>
+      >();
+      function observe(read: StreamRead) {
+        let active = projections.get(read.schema.output);
+        if (!active) {
+          active = new Map();
+          projections.set(read.schema.output, active);
+        }
+        const id = canonicalPluginReadInput({
+          pluginId: read.pluginId,
+          method: read.method,
+          input: read.input,
+        });
+        const existing = active.get(id);
+        if (existing) return existing;
+        const store = streamStore(read, signal, watch);
+        let refs = 0;
+        const shared: Observable<StreamSnapshot<unknown>> = {
+          getSnapshot: () => {
+            const source = active.get(id);
+            return source && source !== shared
+              ? source.getSnapshot()
+              : store.getSnapshot();
+          },
+          subscribe(listener) {
+            if (signal.aborted) return () => {};
+            const current = active.get(id);
+            if (current && current !== shared)
+              return current.subscribe(listener);
+            if (refs === 0) active.set(id, shared);
+            refs++;
+            const release = store.subscribe(listener);
+            let released = false;
+            return () => {
+              if (released) return;
+              released = true;
+              release();
+              refs--;
+              if (!refs) active.delete(id);
+            };
+          },
+        };
+        return shared;
+      }
+
       const staged = new Map<string, object>();
       const binding: ClientBinding = {
         products,
+        bindPlugin(services, transport, ready) {
+          return {
+            hooks: pluginEvents(
+              signal,
+              services,
+              (service, name, fn, options) =>
+                binding.events!(service)(name, fn, options),
+            ),
+            clients: mountServices(services, transport, ready, binding),
+          };
+        },
+        events: (service) => (name, handler, options) => {
+          const events = products["@bb/realtime"];
+          if (!events) throw Error("Missing plugin event transport");
+          return events.on(
+            eventChannel(pluginId, service, name),
+            handler,
+            options,
+          );
+        },
         get threads() {
           if (!threads) throw new Error("Missing app threads service");
           return threads;
@@ -121,7 +192,7 @@ export function createClientRegistry() {
             },
           };
         },
-        observe: (read) => streamStore(read, signal, watch),
+        observe,
       };
       return {
         binding,

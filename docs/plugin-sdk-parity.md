@@ -1,5 +1,6 @@
 # Plugin SDK parity inventory
 
+The current authoring model is [Context plugins](plugin-sdk-framework/authoring.md).
 Use this report when changing the existing SDK or planning a Context service.
 A decision for every API is the goal. A duplicate of every method on `/next`
 is not. This is repository tooling, not a change to the default plugin starter.
@@ -193,7 +194,7 @@ for `bb.sdk.subscribe`.
 
 Use `--json` to inspect actual references:
 
-- Keep Awake reads `ctx.hosts.list` and listens through `ctx.hosts.onChange`.
+- Keep Awake reads `ctx.hosts.list` and listens through `ctx.on("host/changed", ...)`.
   All three entries now run without `legacy`.
 - Git reads `appCtx.environments.byId().observe`. The scanner distinguishes
   instantiated receiver types for the shared `AppResource<T>` declaration;
@@ -313,3 +314,199 @@ Across the SDK, 244 of 391 runtime paths are available, 4 partial, 1 planned
 and partial paths include 200 shared implementations and 48 adapters.
 Excluding temporary build directories, 15 of 54 server, 10 of 49 app and
 1 of 15 host entries use Context.
+
+## Realtime subscriptions and reactive services
+
+At SDK 0.6.312 the seven events of `bb.sdk.subscribe` map to typed
+`ctx.on` overloads. Product changes require the respective injection;
+connection changes are a lifecycle event. Resource
+listeners preserve ID filters. The host listener also delivers reconnects.
+Concurrency Limit and Storage Retention use that combined listener, not a
+second connection subscription. No first-party plugin currently needs the
+standalone connection listener.
+
+- **Live state:** the state source’s `watch` runs for the
+  first observer of a validated input or an individual key. Release the
+  producer on abort or return cleanup. Git and GitHub PR Status keep
+  existing wire names and key tags. `publication.refresh(method, input)`
+  refreshes matching inputs or intersecting keys; omit the input for
+  method-wide refresh.
+- **Transient events:** `ctx.emit` and the app’s `ctx.on`
+  carry delivery and dismissal in Push Notifications. The existing
+  broadcast is neither private nor replayable. Automations and Account
+  Pool change messages request rereads; those are state refreshes, not
+  additional event pilots.
+
+All four previously partial RPC paths remain partial. Service publication
+covers schemas, cancellation, caller, user, descriptions and discoverability,
+not every legacy cache-tag option. Invalidation does not accept arbitrary
+tags. Typed connect and discover do not expose a raw method/output parser
+pair or an unfiltered schema catalog. Automations prefers its injected
+decision service; its RPC fallback discovers the declared method and selects
+only Provider Retry, even if another plugin publishes the same name.
+Whole-plugin cache flush has no first-party consumer and is intentionally
+omitted on Next. No stable API is removed.
+
+Of 391 runtime paths, 247 are available without legacy, four partial, 136
+unmapped and four not applicable. The 251 mapped paths comprise 201 shared
+implementations and 50 adapters. Typed watch and publish adapt existing
+registrars rather than inverting them. Context adoption is 18/54 server,
+11/49 app and 1/15 host entries, including entries that still inject legacy.
+
+## Unified plugin entries (SDK 0.6.313)
+
+All 30 entries already on Next now use `definePlugin` (22 packages).
+Twelve server and five app entries still explicitly request legacy; none
+of the worker entries on Next do. The rewrite changes the programming
+model, not the availability or implementation counts above.
+
+Compared with [0.6.312](plugin-sdk-framework/result.md), the count of
+exported preview values falls from 55 to 53. The total preview rows
+increase from 732 to 774. That count also includes types and members,
+including local dispatch on each Context. Neither count measures how
+many stable APIs have been replaced.
+
+Scoped dispatch and shared plugin binding use the same implementation
+on server and app. The worker uses the same private hook dispatcher.
+Server service subscriptions depend on the active provider and consumer
+generations. App subscriptions use the existing owner-scoped realtime
+adapter. Only declared event payloads cross that boundary, not private
+hooks, callbacks or return values. See the [shared reader](../tests/cordis-trial/native-retry.ts)
+and [host tests](../apps/server/test/services/plugins/plugin-sdk.test.ts).
+
+## Commands and thread actions (SDK 0.6.314)
+
+Git and Push Notifications register their commands and thread actions
+through slots. This removes two of the five remaining Next app legacy
+grants. The 12 Next server grants are unchanged. Stable entries keep
+their builder, including the old palette alias.
+
+All three registration paths are partial adapters. They use the existing
+collectors but do not pass the ambient browser SDK into callbacks.
+Of 391 runtime paths, 247 are available, seven partial, 133 unmapped
+and four not applicable. The 254 test-linked paths comprise 201 shared
+implementations and 53 adapters.
+
+## Message renderers (SDK 0.6.315)
+
+Docs and Inline Vis register directives and fenced code renderers through
+the same host as V1. Both paths are available through the typed slots
+adapter. No renderer selection or fallback logic moved. Automations is
+the only Next app entry still using the legacy builder.
+
+Of 391 runtime paths, 249 are available, seven partial, 131 unmapped
+and four not applicable. The 256 test-linked paths comprise 201 shared
+implementations and 55 adapters.
+
+## Composer contributions (SDK 0.6.316)
+
+Automations no longer requests legacy. Prompt Library also opts into
+Next for its menu, popup and keyboard command. All 12 of 49 app entries
+now on Next use explicit grants without legacy. Of 31 Next entries
+across app, server and host, the 12 remaining legacy grants are all on
+the server. These counts describe registration, not every hook called
+inside a component.
+
+Customization and command registration are partial adapters. Both use
+the handling editor, not a global composer or a V1 action context. Of
+391 runtime paths, 249 are available, nine partial, 129 unmapped and
+four not applicable. The 258 test-linked paths comprise 201 shared
+implementations and 57 adapters.
+
+## Sidebar footer (SDK 0.6.317)
+
+Provider Usage and Server Switcher opt into Next for their disclosures.
+Provider Usage publishes its existing getUsage method as a service, so
+11 Next server entries request legacy instead of 12. No Next app or
+worker entries request it. Adoption is 18/54 server, 14/49 app, 1/15 host.
+
+Both footer registrations map to one target. Controllers use the same
+host runtime. Action input is deliberately narrower, so both paths count
+as partial. Of 391 runtime paths, 249 are available, 11 partial,
+127 unmapped and four not applicable. The 260 test-linked paths comprise
+201 shared implementations and 59 adapters.
+
+## Server identity and install (SDK 0.6.318)
+
+Workflows, Account Pool and Thread List use the installed ID as read-only
+metadata, not a service dependency. All three still declare legacy for
+other APIs. Install subscriptions adapt the existing host registrar.
+Bundled plugins do not receive these events, so server tests exercise a
+user-installed entry.
+
+`bb.status.needsConfiguration` stays on V1 and counts as unmapped. Before
+adding a Next service, reconsider which cases settings validation or the
+plugin's own setup UI can handle.
+
+Of 391 runtime paths, 251 are available, 11 partial, 125 unmapped and four
+not applicable. The 262 test-linked paths comprise 202 shared implementations
+and 60 adapters. Adoption remains 18/54 server, 14/49 app and 1/15 host.
+
+## Optional service scopes (SDK 0.6.319)
+
+`ctx.inject` adds a server composition primitive, not a V1 replacement or a
+discovery mechanism. It follows local providers only. The installed server
+fixtures cover late arrival, withdrawal, failed replacement and cleanup;
+strict consumer tests check the child's narrower grants.
+
+## Scoped refresh (SDK 0.6.320)
+
+`ObservedRead.refresh()` uses the subscribed wire identity, not a transformed
+schema result. Current V1 hooks and Next observations understand the same
+internal read identity. Existing aliases, including cross-method and
+output-derived tags, are distinct: a scoped refresh does not broadcast to
+all their users. Coverage: next-producers, next-stream, rpc-query-host.
+
+## Reactive pilots and RPC review (M6.18.3)
+
+- **Git**: files, diff, repos and otherRepoChanges join status as service
+  state. One environment subscription feeds multiple reads. The existing
+  snapshot probe suppresses unchanged files. Stable readers still depend on
+  `gitFilesTag`. See [mixed snapshot test](../plugins/git/server.test.ts).
+- **Docs**: listNotes, readDocument, preparePreview and openFile use state.
+  Vault-backed observers share a watcher; tree, document and ancestor folder
+  changes have distinct readers. The default list follows vault replacement.
+  Keep the V1 contract's output-derived tags and the UI's explicit refetch
+  for edit/conflict handling. See [vault tests](../plugins/docs/server.test.ts).
+- **Workflows**: follow the local Provider Retry service without requiring it.
+  Use typed discovery for RPC-only installations; select only provider-retry.
+  No provider, no decision yet, a final decline and a failed read are distinct.
+  A failed local request is not silently replayed. See [handoff tests](../plugins/workflows/src/retry-handoff.test.ts).
+
+The server combines same-turn exact and legacy notifications for a committed
+Context generation. V1 factories and protocol messages are unchanged.
+The [installed fixture](../apps/server/test/services/plugins/plugin-sdk.test.ts)
+checks that a viewer matching both gets one change, not two.
+
+| V1 path                                   | Next choice                                       | Why still partial                                      |
+| ----------------------------------------- | ------------------------------------------------- | ------------------------------------------------------ |
+| `bb.rpc.register`                         | `ctx.provide`                                     | Output-based cache metadata stays on legacy contracts. |
+| `bb.rpc.experimental_invalidate`          | Watch `refresh()` or `Published.refresh`          | No arbitrary cross-method tag fanout.                  |
+| `bb.sdk.plugins.callRpc`                  | Typed `ctx.remote.connect` or a discovered client | No untyped method/parser pairs.                        |
+| `bb.sdk.plugins.experimental_discoverRpc` | `ctx.discover` by declared method                 | No unrestricted schema catalog.                        |
+
+These are intentional boundaries, not proposals for parity wrappers. No
+credit for removing individual calls inside an entry that still uses legacy:
+33/118 Next entries across 24 packages, 11 server entries using legacy.
+The 391-path breakdown remains 251 available, 11 partial, 125 unmapped
+and four not applicable; 202 shared, 60 adapters, 262 test-linked.
+
+## Service discovery reduction (M6.18.4)
+
+SDK 0.6.321 removes `defineRemote` and the server `remotes` option from
+new preview source. Server injection stays local; app injection projects
+the same contract. Explicit RPC to a known owner still uses a scoped
+client. [Discovery](plugin-sdk-framework/authoring.md#finding-implementations-sdk-06321)
+matches one published method across owners. It is not a lifecycle edge.
+
+- Workflows uses one declaration for optional injection and the RPC-only
+  path. Automations also verifies the exact retry owner. Provider Retry
+  discovers availability by its existing wire name.
+- Provider Usage calls the client that listed each resource. Installed
+  tests cover all four V1 sources, partial implementations, retirement,
+  incompatible schemas, caller identity and stale readings.
+- Git and the app checkout display pass the contract and method directly
+  to their existing keyed hook. No cache or transport changes.
+
+This changes how calls are expressed, not which V1 paths are supported.
+The four RPC decisions above remain partial. No new entry or legacy grant.

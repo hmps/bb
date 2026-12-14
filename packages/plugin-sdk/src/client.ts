@@ -2,11 +2,7 @@ import type { AppProjects, AppEnvironments, AppHosts } from "./resources.js";
 import type { AppProviders } from "./providers.js";
 import type { providers, projects, environments, hosts } from "./injection.js";
 import type { ExperimentalThreadState } from "@get-bb/plugin-sdk";
-import type {
-  PluginRpcCallArgs,
-  PluginRpcMethodContract,
-  PluginRpcResult,
-} from "./rpc-contract.js";
+import type { PluginRpcMethodContract } from "./rpc-contract.js";
 import type { JsonValue } from "./json-value.js";
 
 /** A framework-independent external store. Read again after every notification. */
@@ -27,22 +23,14 @@ export interface ClientService<T extends object> {
   readonly model?: T;
 }
 
-export function defineClientService<T extends object>(
-  key: ClientService<T>["key"],
-): ClientService<T> {
-  return Object.freeze({ key });
-}
-
 export interface StreamRead {
+  keyed?: boolean;
+  tagsForKey?: (key: string) => readonly string[];
   pluginId: string;
   method: string;
   schema: PluginRpcMethodContract;
   input: JsonValue;
 }
-
-export type StreamMethod<T extends PluginRpcMethodContract> = {
-  readonly __bbStreamContract: T;
-};
 
 export interface ClientContext {
   /** Publish a model on successful activation. Withdrawal follows the generation signal. */
@@ -51,11 +39,6 @@ export interface ClientContext {
   service<T extends object>(
     service: ClientService<T>,
   ): Observable<T | undefined>;
-  /** Watch one declared stream while subscribed. Subscriptions need not be React components. */
-  observe<T extends PluginRpcMethodContract>(
-    method: StreamMethod<T>,
-    ...args: PluginRpcCallArgs<T>
-  ): Observable<StreamSnapshot<PluginRpcResult<T>>>;
 }
 
 /** App thread reads share the same state as the sidebar and the thread detail view. */
@@ -71,6 +54,7 @@ export interface AppThreads {
 }
 
 export interface AppProducts {
+  readonly "@bb/realtime": import("./internal/legacy-realtime.js").AppRealtime;
   readonly "@bb/preferences": import("./preferences.js").AppPreferences;
   readonly "@bb/system": import("./system.js").AppSystem;
   readonly "@bb/terminals": import("./terminals.js").AppTerminals;
@@ -85,6 +69,18 @@ export interface AppProducts {
   readonly [hosts]: AppHosts;
 }
 export type ClientBinding = Pick<ClientContext, "service" | "provide"> & {
+  bindPlugin?(
+    services: import("./service.js").Namespaces,
+    transport: import("./service.js").Transport | undefined,
+    ready: () => boolean,
+  ): { hooks: object; clients: Readonly<Record<string, object>> };
+  events?(
+    service: import("./service.js").ServiceDefinition,
+  ): (
+    name: string,
+    handler: (input: unknown) => void,
+    options?: { signal?: AbortSignal },
+  ) => () => void;
   readonly products?: Partial<AppProducts>;
   readonly threads: AppThreads;
   observe(read: StreamRead): Observable<StreamSnapshot<unknown>>;

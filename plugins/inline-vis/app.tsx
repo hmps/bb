@@ -1,8 +1,11 @@
-import { defineAppPlugin, legacy, slots } from "@get-bb/plugin-sdk/next";
+import { definePlugin } from "@get-bb/plugin-sdk/next";
 import {
+  messageDirective,
+  type MessageDirectiveProps,
+  codeFenceRenderer,
+  type CodeFenceRendererProps,
   fileOpener,
   type FileOpenerProps,
-  navigate,
   type FileOpenerSource,
 } from "@get-bb/plugin-sdk/next/app";
 import { createContextHook } from "@get-bb/plugin-sdk/next/react";
@@ -24,8 +27,6 @@ import {
   experimental_useExperiment as useExperiment,
   Markdown,
   useRpc,
-  type ExperimentalCodeFenceRendererProps,
-  type PluginMessageDirectiveProps,
 } from "@get-bb/plugin-sdk/app";
 import {
   FRAME_HEIGHT_BEFORE_FIRST_REPORT,
@@ -543,7 +544,7 @@ function InlineVisDirective({
   source,
   message,
   previewCache,
-}: PluginMessageDirectiveProps & { previewCache: PreviewCache }) {
+}: MessageDirectiveProps & { previewCache: PreviewCache }) {
   const rpc = useRpc<typeof inlineVisRpcContract>();
   const { navigate } = useEntry();
   const fileAttr = attributes.file?.trim() ?? "";
@@ -766,7 +767,7 @@ function InlineVisFence({
   index,
   message,
   Original,
-}: ExperimentalCodeFenceRendererProps) {
+}: CodeFenceRendererProps) {
   const [sourceShown, setSourceShown] = useState(false);
 
   if (status === "streaming") {
@@ -892,12 +893,12 @@ function InlineVisPageOpener({ path, source, Original }: FileOpenerProps) {
   );
 }
 
-const entry = defineAppPlugin({
-  inject: { legacy, slots, navigate },
+const entry = definePlugin({
+  runtime: "app",
+  inject: ["slots", "navigate"],
   apply(ctx) {
-    const app = ctx.legacy;
     const previewCache: PreviewCache = new Map();
-    app.slots.messageDirective({
+    ctx.slots.register(messageDirective, {
       id: "inline-vis",
       component: (props) => (
         <InlineVisDirective
@@ -918,7 +919,7 @@ const entry = defineAppPlugin({
       extensions: [],
       component: InlineVisPageOpener,
     });
-    app.slots.experimental_codeFenceRenderer({
+    ctx.slots.register(codeFenceRenderer, {
       id: "inline-vis",
       languages: ["inline-vis"],
       component: InlineVisFence,

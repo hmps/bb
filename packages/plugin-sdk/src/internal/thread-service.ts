@@ -5,7 +5,8 @@ import {
   machineEnvironmentService,
 } from "./next-system.js";
 import type { Sidebar, Dialogs } from "../sidebar.js";
-import { scopedRequest } from "./resources.js";
+import { publisher } from "./channels.js";
+import { listen, resourceId, scopedRequest } from "./resources.js";
 import { mentionService, interactionService } from "./interactions.js";
 import { preferenceService, systemService } from "./system.js";
 import { terminalService } from "./terminals.js";
@@ -128,7 +129,7 @@ function follow(
 export function createProducts(
   sdk: () => PluginBbSdk,
   handlers: Handlers,
-  registrars: Pick<BbPluginApi, "agents" | "providers" | "ui">,
+  registrars: Pick<BbPluginApi, "agents" | "providers" | "ui" | "realtime">,
 ) {
   const resolve = () => sdk().threads;
   function scope(lifetime: AbortSignal): Threads {
@@ -432,6 +433,17 @@ export function createProducts(
       };
     }
     return {
+      onChange(listener, options) {
+        return listen(lifetime, options, listener, (callback) =>
+          sdk().subscribe({
+            event: "thread:changed",
+            ...(options?.threadId === undefined
+              ? {}
+              : { threadId: resourceId(options.threadId) }),
+            callback,
+          }),
+        );
+      },
       byId,
       async spawn(options) {
         return created(await api().spawn(options));
@@ -467,6 +479,14 @@ export function createProducts(
   return {
     bind(signal: AbortSignal) {
       return {
+        "@bb/realtime": {
+          publish: publisher(registrars.realtime, signal),
+          onConnection(listener, options) {
+            return listen(signal, options, listener, (callback) =>
+              sdk().subscribe({ event: "realtime:connection", callback }),
+            );
+          },
+        } satisfies import("./legacy-realtime.js").Realtime,
         "@bb/sidebar": {
           async bootstrap(options) {
             const request = scopedRequest(signal)(options);

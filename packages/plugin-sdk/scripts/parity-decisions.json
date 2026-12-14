@@ -44,6 +44,38 @@
     ]
   },
   {
+    "area": "Installation lifecycle",
+    "disposition": "consolidate",
+    "availability": "available",
+    "implementation": "adapter",
+    "note": "The server registers plugin/install with the existing fresh-install handlers. There is no payload or replay.",
+    "tests": ["src/testing/__tests__/next-install.test.ts"],
+    "entries": [
+      ["method bb.onInstall", "ctx.on"],
+      ["member .#BbPluginApi.onInstall", "ctx.on"]
+    ]
+  },
+  {
+    "area": "Plugin identity",
+    "disposition": "expose",
+    "availability": "available",
+    "implementation": "shared",
+    "note": "Both APIs use the same installed id. Context exposes it as read-only metadata without a grant.",
+    "tests": ["src/testing/__tests__/next-install.test.ts"],
+    "entries": [["property bb.pluginId", "ctx.pluginId"]]
+  },
+  {
+    "area": "Configuration status",
+    "disposition": "review",
+    "availability": "unmapped",
+    "note": "Keep bb.status.needsConfiguration on V1. Reconsider whether settings validation and plugin-owned setup UI can cover these cases before adding a Context service.",
+    "entries": [
+      "method bb.status.needsConfiguration",
+      "member .#PluginStatusApi.needsConfiguration",
+      "type .#PluginStatusApi"
+    ]
+  },
+  {
     "area": "Cleanup",
     "disposition": "redesign",
     "availability": "available",
@@ -76,10 +108,10 @@
     "availability": "partial",
     "implementation": "adapter",
     "tests": ["src/testing/__tests__/remote.test.ts"],
-    "note": "Typed methods only; not a generic RPC transport.",
+    "note": "Workflows can select the exact owner from typed decision.get clients. Keep raw method/output parser pairs and the unfiltered discovery catalog on V1; no pilot needs either on Next.",
     "entries": [
       ["method bb.sdk.plugins.callRpc", "ctx.remote.connect"],
-      ["method bb.sdk.plugins.experimental_discoverRpc", "ctx.remote.discover"]
+      ["method bb.sdk.plugins.experimental_discoverRpc", "ctx.discover"]
     ]
   },
   {
@@ -91,7 +123,7 @@
       "src/testing/__tests__/service.test.ts",
       "src/testing/__tests__/next-stream.test.ts"
     ],
-    "note": "Service methods and owned snapshot streams, not all RPC registration or invalidation options.",
+    "note": "Preserves wire names, descriptions, discoverability, schema transforms, remote user, caller and cancellation. Git and Docs keep cross-method and output-derived tags on the legacy contract, not on the service.",
     "entries": [["method bb.rpc.register", "ctx.provide"]]
   },
   {
@@ -101,10 +133,14 @@
     "implementation": "adapter",
     "tests": [
       "src/testing/__tests__/service.test.ts",
-      "src/testing/__tests__/next-stream.test.ts"
+      "src/testing/__tests__/next-stream.test.ts",
+      "src/testing/__tests__/next-producers.test.ts",
+      "src/testing/__tests__/rpc-query-host.test.tsx"
     ],
-    "note": "Service methods and owned snapshot streams, not all RPC registration or invalidation options.",
-    "entries": [["method bb.rpc.experimental_invalidate", "ctx.invalidate"]]
+    "note": "Published refresh targets an owned member, input or intersecting keys. ObservedRead.refresh follows one active input or key across current hooks. Arbitrary legacy tags and output-dependent routing remain outside Next.",
+    "entries": [
+      ["method bb.rpc.experimental_invalidate", "./next#Published.refresh"]
+    ]
   },
   {
     "area": "Host generation",
@@ -120,8 +156,8 @@
       ["property host.experimental_paths.tempDir", "worker.paths.tempDir"],
       ["property host.lifecycle.signal", "worker.signal"],
       ["property host.signal", "call.signal"],
-      ["value .#experimental_defineHostEntry", "./next#defineHostPlugin"],
-      ["value ./host#experimental_defineHostEntry", "./next#defineHostPlugin"]
+      ["value .#experimental_defineHostEntry", "./next#definePlugin"],
+      ["value ./host#experimental_defineHostEntry", "./next#definePlugin"]
     ]
   },
   {
@@ -135,7 +171,7 @@
     ],
     "entries": [
       ["method app.contentScripts.register", "appCtx.effect"],
-      ["value ./app#definePluginApp", "./next#defineAppPlugin"]
+      ["value ./app#definePluginApp", "./next#definePlugin"]
     ]
   },
   {
@@ -517,40 +553,17 @@
     "tests": ["src/testing/__tests__/next-react.test.tsx"]
   },
   {
-    "area": "app.commands",
-    "disposition": "review",
-    "availability": "unmapped",
-    "entries": ["method app.commands.register"]
-  },
-  {
-    "area": "app.composer",
-    "disposition": "review",
-    "availability": "unmapped",
-    "entries": [
-      "method app.composer.customize",
-      "method app.composer.experimental_registerCommand"
-    ]
-  },
-  {
     "area": "app.experimental_icons",
     "disposition": "review",
     "availability": "unmapped",
     "entries": ["method app.experimental_icons.register"]
   },
   {
-    "area": "app.experimental_sidebarFooter",
-    "disposition": "review",
-    "availability": "unmapped",
-    "entries": ["method app.experimental_sidebarFooter.register"]
-  },
-  {
     "area": "app.slots",
     "disposition": "review",
     "availability": "unmapped",
     "entries": [
-      "method app.slots.commandPaletteAction",
       "method app.slots.experimental_browserToolbarAction",
-      "method app.slots.experimental_codeFenceRenderer",
       "method app.slots.experimental_composer",
       "method app.slots.experimental_diffRenderer",
       "method app.slots.experimental_environmentProviderInputs",
@@ -560,7 +573,6 @@
       "method app.slots.experimental_providerIcon",
       "method app.slots.experimental_sidebarNavigation",
       "method app.slots.experimental_sourceCodeRenderer",
-      "method app.slots.experimental_threadAction",
       "method app.slots.experimental_threadContextCardRow",
       "method app.slots.experimental_threadContextCardSection",
       "method app.slots.experimental_threadContextSegment",
@@ -570,9 +582,7 @@
       "method app.slots.experimental_threadRail",
       "method app.slots.experimental_threadRailOutline",
       "method app.slots.experimental_timelineRenderer",
-      "method app.slots.messageAction",
-      "method app.slots.messageDirective",
-      "method app.slots.sidebarFooterAction"
+      "method app.slots.messageAction"
     ]
   },
   {
@@ -644,31 +654,29 @@
     ]
   },
   {
-    "area": "bb.onInstall",
-    "disposition": "review",
-    "availability": "unmapped",
-    "entries": ["method bb.onInstall"]
+    "area": "Plugin signal publication",
+    "disposition": "redesign",
+    "availability": "available",
+    "implementation": "adapter",
+    "tests": ["src/testing/__tests__/next-events.test.ts"],
+    "note": "Typed plugin-owned transient events; the declared app service’s $on receives validated output. No state, private delivery or replay.",
+    "entries": [["method bb.realtime.publish", "ctx.emit"]]
   },
   {
-    "area": "bb.pluginId",
-    "disposition": "review",
-    "availability": "unmapped",
-    "entries": ["property bb.pluginId"]
+    "area": "Observed producers",
+    "disposition": "redesign",
+    "availability": "available",
+    "implementation": "adapter",
+    "tests": ["src/testing/__tests__/next-producers.test.ts"],
+    "note": "First and last demand for declared streams, validated input or individual key. Reuses the installed RPC watch registrar.",
+    "entries": [["method bb.rpc.experimental_whileWatched", "ctx.provide"]]
   },
   {
-    "area": "bb.realtime",
-    "disposition": "review",
-    "availability": "unmapped",
-    "entries": ["method bb.realtime.publish"]
-  },
-  {
-    "area": "bb.rpc",
-    "disposition": "review",
-    "availability": "unmapped",
-    "entries": [
-      "method bb.rpc.experimental_invalidateAll",
-      "method bb.rpc.experimental_whileWatched"
-    ]
+    "area": "Whole-plugin cache flush",
+    "disposition": "omit",
+    "availability": "not-applicable",
+    "note": "No first-party consumer. Refresh an owned method, input or intersecting keys. Untagged and unrelated reads are not implicitly invalidated.",
+    "entries": ["method bb.rpc.experimental_invalidateAll"]
   },
   {
     "area": "bb.sdk.environments",
@@ -1003,10 +1011,13 @@
     "entries": ["method bb.sdk.status.get"]
   },
   {
-    "area": "bb.sdk.subscribe",
-    "disposition": "expose",
-    "availability": "planned",
-    "entries": ["method bb.sdk.subscribe"]
+    "area": "Resource and connection listeners",
+    "disposition": "redesign",
+    "availability": "available",
+    "implementation": "shared",
+    "tests": ["src/testing/__tests__/next-changes.test.ts"],
+    "note": "Connection events plus threads, projects, environments, hosts and system changes, including system configuration. Each listener leases the existing SDK subscription until stopped or aborted.",
+    "entries": [["method bb.sdk.subscribe", "ctx.on"]]
   },
   {
     "area": "bb.sdk.theme",
@@ -1043,12 +1054,6 @@
     ]
   },
   {
-    "area": "bb.status",
-    "disposition": "review",
-    "availability": "unmapped",
-    "entries": ["method bb.status.needsConfiguration"]
-  },
-  {
     "area": ". members",
     "disposition": "review",
     "availability": "unmapped",
@@ -1056,7 +1061,6 @@
     "entries": [
       "member .#BbPluginApi.experimental_experiment",
       "member .#BbPluginApi.onDispose",
-      "member .#BbPluginApi.onInstall",
       "member .#BranchPickerProps.onChange",
       "member .#BranchesState.refresh",
       "member .#ComposerPlusMenuItem.run",
@@ -1173,7 +1177,6 @@
       "member .#ExperimentalSearchPickerOptionsArgs.getLabel",
       "member .#ExperimentalServers.addServer",
       "member .#ExperimentalServers.switchTo",
-      "member .#ExperimentalSidebarFooter.register",
       "member .#ExperimentalSidebarFooterActionContext.openPluginDetails",
       "member .#ExperimentalSidebarFooterActionRegistration.onActivate",
       "member .#ExperimentalSidebarFooterDisclosureController.close",
@@ -1217,15 +1220,10 @@
       "member .#PluginAiServiceDeclaration.status",
       "member .#PluginAiServiceDeclaration.transcribe",
       "member .#PluginAiServices.register",
-      "member .#PluginAppCommands.register",
-      "member .#PluginAppComposer.customize",
-      "member .#PluginAppComposer.experimental_registerCommand",
       "member .#PluginAppContentScripts.register",
       "member .#PluginAppDefinition.setup",
-      "member .#PluginAppSlots.commandPaletteAction",
       "member .#PluginAppSlots.experimental_appOverlay",
       "member .#PluginAppSlots.experimental_browserToolbarAction",
-      "member .#PluginAppSlots.experimental_codeFenceRenderer",
       "member .#PluginAppSlots.experimental_composer",
       "member .#PluginAppSlots.experimental_diffRenderer",
       "member .#PluginAppSlots.experimental_environmentProviderInputs",
@@ -1236,7 +1234,6 @@
       "member .#PluginAppSlots.experimental_sidebarNavigation",
       "member .#PluginAppSlots.experimental_sourceCodeRenderer",
       "member .#PluginAppSlots.experimental_tab",
-      "member .#PluginAppSlots.experimental_threadAction",
       "member .#PluginAppSlots.experimental_threadContextCardRow",
       "member .#PluginAppSlots.experimental_threadContextCardSection",
       "member .#PluginAppSlots.experimental_threadContextItem",
@@ -1252,10 +1249,8 @@
       "member .#PluginAppSlots.experimental_timelineRenderer",
       "member .#PluginAppSlots.homepageSection",
       "member .#PluginAppSlots.messageAction",
-      "member .#PluginAppSlots.messageDirective",
       "member .#PluginAppSlots.navPanel",
       "member .#PluginAppSlots.settingsSection",
-      "member .#PluginAppSlots.sidebarFooterAction",
       "member .#PluginBackground.schedule",
       "member .#PluginBackground.service",
       "member .#PluginBbSdk.subscribe",
@@ -1469,7 +1464,6 @@
       "member .#PluginSettingsHandle.onChange",
       "member .#PluginSidebarFooterActionContext.openSettings",
       "member .#PluginSidebarFooterActionRegistration.run",
-      "member .#PluginStatusApi.needsConfiguration",
       "member .#PluginStorage.database",
       "member .#PluginStorage.experimental_directory",
       "member .#PluginStorage.migrate",
@@ -1996,7 +1990,6 @@
       "type .#PluginSidebarThreadsState",
       "type .#PluginSourceCodeRendererProps",
       "type .#PluginSourceCodeRendererRegistration",
-      "type .#PluginStatusApi",
       "type .#PluginStorage",
       "type .#PluginThreadAction",
       "type .#PluginThreadActionBulkItemInput",
@@ -2201,7 +2194,6 @@
       "member ./app#ExperimentalSearchPickerOptionsArgs.getLabel",
       "member ./app#ExperimentalServers.addServer",
       "member ./app#ExperimentalServers.switchTo",
-      "member ./app#ExperimentalSidebarFooter.register",
       "member ./app#ExperimentalSidebarFooterActionContext.openPluginDetails",
       "member ./app#ExperimentalSidebarFooterActionRegistration.onActivate",
       "member ./app#ExperimentalSidebarFooterDisclosureController.close",
@@ -2238,15 +2230,10 @@
       "member ./app#ExperimentalVoiceRecordingBarProps.onSend",
       "member ./app#FollowUpComposerProps.onSubmit",
       "member ./app#NewThreadComposerProps.onSubmit",
-      "member ./app#PluginAppCommands.register",
-      "member ./app#PluginAppComposer.customize",
-      "member ./app#PluginAppComposer.experimental_registerCommand",
       "member ./app#PluginAppContentScripts.register",
       "member ./app#PluginAppDefinition.setup",
-      "member ./app#PluginAppSlots.commandPaletteAction",
       "member ./app#PluginAppSlots.experimental_appOverlay",
       "member ./app#PluginAppSlots.experimental_browserToolbarAction",
-      "member ./app#PluginAppSlots.experimental_codeFenceRenderer",
       "member ./app#PluginAppSlots.experimental_composer",
       "member ./app#PluginAppSlots.experimental_diffRenderer",
       "member ./app#PluginAppSlots.experimental_environmentProviderInputs",
@@ -2257,7 +2244,6 @@
       "member ./app#PluginAppSlots.experimental_sidebarNavigation",
       "member ./app#PluginAppSlots.experimental_sourceCodeRenderer",
       "member ./app#PluginAppSlots.experimental_tab",
-      "member ./app#PluginAppSlots.experimental_threadAction",
       "member ./app#PluginAppSlots.experimental_threadContextCardRow",
       "member ./app#PluginAppSlots.experimental_threadContextCardSection",
       "member ./app#PluginAppSlots.experimental_threadContextItem",
@@ -2273,10 +2259,8 @@
       "member ./app#PluginAppSlots.experimental_timelineRenderer",
       "member ./app#PluginAppSlots.homepageSection",
       "member ./app#PluginAppSlots.messageAction",
-      "member ./app#PluginAppSlots.messageDirective",
       "member ./app#PluginAppSlots.navPanel",
       "member ./app#PluginAppSlots.settingsSection",
-      "member ./app#PluginAppSlots.sidebarFooterAction",
       "member ./app#PluginBoundThreadAction.run",
       "member ./app#PluginBoundThreadsArea.archive",
       "member ./app#PluginBoundThreadsArea.archiveAll",
@@ -4375,6 +4359,127 @@
       ["method bb.sdk.terminals.resize", "ctx.terminals.byId().resize"],
       ["method bb.sdk.terminals.restart", "ctx.terminals.byId().restart"],
       ["method bb.sdk.terminals.close", "ctx.terminals.byId().close"]
+    ]
+  },
+  {
+    "area": "Palette commands and thread actions",
+    "disposition": "consolidate",
+    "availability": "partial",
+    "implementation": "adapter",
+    "tests": ["src/testing/__tests__/next-actions.test.ts"],
+    "note": "The existing collector owns duplicate IDs, shortcut rules and header placement. Command callbacks receive threadId, projectId and the focused panel. Thread actions receive the panel, data and thread or selection. These are partial mappings: callbacks do not receive the V1 SDK, navigation, composer or thread requests. Audit focused-surface access and retained callbacks before expanding the contract.",
+    "entries": [
+      ["method app.commands.register", "./next/app#command"],
+      ["member .#PluginAppCommands.register", "./next/app#command"],
+      ["member ./app#PluginAppCommands.register", "./next/app#command"],
+      ["method app.slots.commandPaletteAction", "./next/app#command"],
+      ["member .#PluginAppSlots.commandPaletteAction", "./next/app#command"],
+      [
+        "member ./app#PluginAppSlots.commandPaletteAction",
+        "./next/app#command"
+      ],
+      ["method app.slots.experimental_threadAction", "./next/app#threadAction"],
+      [
+        "member .#PluginAppSlots.experimental_threadAction",
+        "./next/app#threadAction"
+      ],
+      [
+        "member ./app#PluginAppSlots.experimental_threadAction",
+        "./next/app#threadAction"
+      ]
+    ]
+  },
+  {
+    "area": "Message renderers",
+    "disposition": "consolidate",
+    "availability": "available",
+    "implementation": "adapter",
+    "tests": ["src/testing/__tests__/next-message-renderers.test.ts"],
+    "note": "The existing host handles directive names, language conflicts, streaming updates and fallback. Check streaming identity and selection when stabilizing these targets.",
+    "entries": [
+      ["method app.slots.messageDirective", "./next/app#messageDirective"],
+      [
+        "member .#PluginAppSlots.messageDirective",
+        "./next/app#messageDirective"
+      ],
+      [
+        "member ./app#PluginAppSlots.messageDirective",
+        "./next/app#messageDirective"
+      ],
+      [
+        "method app.slots.experimental_codeFenceRenderer",
+        "./next/app#codeFenceRenderer"
+      ],
+      [
+        "member .#PluginAppSlots.experimental_codeFenceRenderer",
+        "./next/app#codeFenceRenderer"
+      ],
+      [
+        "member ./app#PluginAppSlots.experimental_codeFenceRenderer",
+        "./next/app#codeFenceRenderer"
+      ]
+    ]
+  },
+  {
+    "area": "Composer customization and commands",
+    "disposition": "consolidate",
+    "availability": "partial",
+    "implementation": "adapter",
+    "tests": ["src/testing/__tests__/next-composer-slots.test.ts"],
+    "note": "These partial adapters share command IDs, popup IDs, scopes and validation with V1. The handling composer exposes draft editing, focus and popup controls, not the browser SDK, navigation or submission. Audit additional editor operations before widening it. Use the separately injected composer service for entry-level actions.",
+    "entries": [
+      ["method app.composer.customize", "./next/app#composerCustomization"],
+      [
+        "member .#PluginAppComposer.customize",
+        "./next/app#composerCustomization"
+      ],
+      [
+        "member ./app#PluginAppComposer.customize",
+        "./next/app#composerCustomization"
+      ],
+      [
+        "method app.composer.experimental_registerCommand",
+        "./next/app#composerCommand"
+      ],
+      [
+        "member .#PluginAppComposer.experimental_registerCommand",
+        "./next/app#composerCommand"
+      ],
+      [
+        "member ./app#PluginAppComposer.experimental_registerCommand",
+        "./next/app#composerCommand"
+      ]
+    ]
+  },
+  {
+    "area": "Sidebar footer contributions",
+    "disposition": "consolidate",
+    "availability": "partial",
+    "implementation": "adapter",
+    "tests": ["src/testing/__tests__/next-sidebar-footer.test.ts"],
+    "note": "Both V1 footer paths use the same host namespace. These mappings are partial: actions get the focused panel and openPluginDetails, not a browser SDK. Audit the callback scope and controller lifetime before stabilization.",
+    "entries": [
+      [
+        "method app.experimental_sidebarFooter.register",
+        "./next/app#sidebarFooter"
+      ],
+      [
+        "member .#ExperimentalSidebarFooter.register",
+        "./next/app#sidebarFooter"
+      ],
+      [
+        "member ./app#ExperimentalSidebarFooter.register",
+        "./next/app#sidebarFooter"
+      ],
+      ["method app.slots.sidebarFooterAction", "./next/app#sidebarFooter"],
+      [
+        "member .#PluginAppSlots.sidebarFooterAction",
+        "./next/app#sidebarFooter"
+      ],
+      [
+        "member ./app#PluginAppSlots.sidebarFooterAction",
+        "./next/app#sidebarFooter"
+      ]
     ]
   },
   {
