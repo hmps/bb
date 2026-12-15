@@ -195,6 +195,46 @@ callback directly. Use optional local injection for a live service and
 typed discovery for an RPC-only installation. A rejected local call is
 not a reason to issue the same operation a second time over RPC.
 
+## Server decisions (SDK 0.6.322+)
+
+Use the same `ctx.on` for notifications and decisions. The event contract
+determines whether core uses your answer. Declare the exact decision in
+`inject`; this grants only the right to answer, not the ability to emit,
+read threads, purge rows or send messages. No extra service property is
+created. A map can mix these grants with service aliases:
+`inject: { "message/beforeDispatch": "@bb/message/beforeDispatch", work: threads }`.
+
+```ts
+export default definePlugin({
+  inject: ["message/beforeDispatch"],
+  apply(ctx) {
+    ctx.on("message/beforeDispatch", ({ submission }) => {
+      if (submission?.pluginId === ctx.pluginId)
+        return { action: "reject", message: "Use the review step first" };
+      return { action: "proceed" };
+    });
+  },
+});
+```
+
+Register during apply, at most once per checkpoint across V1 and Next.
+Only committed owners answer. Use the returned disposer or a shorter
+`{ signal }`. `ctx.once` withdraws before calling the handler: don't use
+it to enforce a recurring hold. [Dispatch inventory](dispatch-inventory.md)
+explains why each policy uses a different combination of listener results.
+
+- [Drafts](../../plugins/drafts/server.ts) reads `submission` for new
+  messages and checks the first queued row on retries. Message dispatch
+  collects waits, stops at rejection and fails the attempt on a bad result.
+- [Concurrency Limit](../../plugins/concurrency-limit/server.ts) calls
+  `await ctx.threads.queue.recheck()` with the additional `threads` grant when capacity changes.
+  Only a live plugin can ask. The promise resolves on scheduling; the
+  caller never waits on the dispatch lock it may already hold.
+- [Storage Retention](../../plugins/storage-retention/src/server.ts) uses
+  `ctx.on("thread/beforePurge", handler)` to hold deletion while
+  a cold copy is pending. Failures keep the rows. The next purge pass
+  asks again without a manual wakeup.
+
 ## Finding implementations (SDK 0.6.321+)
 
 Prefer injection when the owner is known. To call its RPC endpoint
@@ -254,3 +294,83 @@ independently installed implementations. No second registry is needed.
 - Set `engines.bbPluginSdk` to `>=0.6.321` for these discovery and RPC
   forms. The base `definePlugin` entry needs `>=0.6.313`. Existing bundles
   use their original adapter. Stable entries and the default generator are unchanged.
+
+## Agent and provider contributions (SDK 0.6.323+)
+
+Grant the event, not an entire service. Return synchronously for agent
+configuration, instructions and MCP servers. Returning an empty selection
+opts out of default tools and skills; removing the listener restores defaults.
+
+```ts
+export default definePlugin({
+  inject: [
+    "agent/configure",
+    "agent/instructions",
+    "agent/mcpServers",
+    "provider/environment",
+    "provider/environmentHealth",
+  ],
+  apply(ctx) {
+    ctx.on("agent/configure", () => ({ skills: ["notes"] }));
+    ctx.on("agent/instructions", ({ projectId }) => "Working in " + projectId);
+    ctx.on("agent/mcpServers", () => null);
+    const target = { providerId: "example" };
+    ctx.on(
+      "provider/environment",
+      ({ hostId }) => [
+        { name: "NOTES_HOST", value: hostId, reason: "Notes workspace" },
+      ],
+      target,
+    );
+    ctx.on("provider/environmentHealth", () => null, target);
+  },
+});
+```
+
+The host asks only eligible owners for the selected provider. Environment
+contributions may be async. Health uses the first valid non-null answer
+from an environment contributor. Register during apply; the returned
+disposer, signal and one-shot option remove the underlying registration.
+Existing V1 and compiled Next contributions keep the same owner slots.
+
+## Resource methods (SDK 0.6.324+)
+
+For new Next source, pass the ID to the operation. No lookup or extra
+request is required. Set `engines.bbPluginSdk` to at least `>=0.6.324`
+when migrating. Keep the service grant and its cancellation scope.
+
+```ts
+const thread = await ctx.threads.get(threadId);
+await ctx.threads.send(thread.id, "Continue");
+const branches = await ctx.projects.branches(projectId, { hostId });
+const repos = await ctx.environments.repos(environmentId);
+await ctx.hosts.providerCli.jobs.wait(hostId, { jobId, signal });
+const models = await ctx.providers.models(providerId, { hostId });
+await ctx.terminals.close(terminalId, { mode: "if-clean" });
+```
+
+In React, use `useObserve(ctx.threads.observe(threadId))` or
+`useObserve(ctx.providers.models(providerId, route))`. No read
+starts in render. Cache identities, the last unsubscribe and owner
+cancellation are unchanged.
+
+Before the migration, `byId(id)` returned a handle. Replace
+`service.byId(id).group.method(args)` with
+`service.group.method(id, args)`, including previously saved handles.
+`threads.spawn`, `threads.fork` and `terminals.create` return
+`{ id, initial }`; read again with `get(id)`. Restarting a terminal
+returns a replacement session, so use its new ID.
+
+| Overlap                                | Single-resource call                                      | Collection contract                                                   |
+| -------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------- |
+| Thread retry                           | `threads.retry(id, options)`                              | Already the same operation.                                           |
+| Queue list                             | `threads.queue.list(id, options)`                         | `list(filters?)` reads workspace rows, not the thread's message list. |
+| Queue send and cancel                  | `send(threadId, rowId, mode?)`, `cancel(threadId, rowId)` | Both still accept a queue row.                                        |
+| Relationship ancestors and descendants | Pass one ID and optional read options.                    | Pass a batch with `threadIds`.                                        |
+| Provider models and usage              | Pass a provider ID and optional route.                    | An options object keeps the directory read.                           |
+| App host observation                   | `hosts.observe(id)`                                       | `hosts.observe()` observes the list.                                  |
+
+The definition records which projection to use. Old compiled entries
+without the direct-method marker still receive the previous methods,
+including the creation handles. They delegate to the same operations.
+This does not change the stable SDK or introduce a second transport.

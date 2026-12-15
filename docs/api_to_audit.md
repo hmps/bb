@@ -18,6 +18,18 @@ For all Next APIs, the `/next` import path marks the preview. Use unprefixed
 names for exports, members, options and events. Keep audit entries until
 stabilization. Existing contracts accessed through `ctx.legacy` do not change.
 
+## Server lifecycle decisions (SDK 0.6.322)
+
+Server event grants in `inject` authorize `ctx.on` and `ctx.once` for
+`message/beforeDispatch` and `thread/beforePurge`. Only core may dispatch.
+Decision names do not create Context properties. The host owns one slot
+per checkpoint per plugin across V1 and Next. `ctx.threads.queue.recheck()`
+requires threads and a committed generation. Dispatch exposes `submission`
+instead of `experimental_submission`. Review the event grant vocabulary,
+one-shot decisions, retirement during dispatch and the failure policies
+before stabilization. No new event bus, queue, or persistence.
+Docs: backend-context.md, backend-events.md.
+
 ## Palette commands and thread actions (SDK 0.6.314)
 
 Import command and threadAction from @get-bb/plugin-sdk/next/app. Inject slots and use ctx.slots.register(command, registration) or ctx.slots.register(threadAction, registration). Use keyScope: "pluginPage" for a page-only shortcut. A thread action reads { threadIds, threads } in useData and returns data for item and bulkItem.
@@ -131,41 +143,41 @@ cross-package type distribution, cancellation, child ownership, dependency
 status, and the support window for older entry and artifact versions.
 This does not promise compatibility across preview revisions.
 
-## hosts resources (@get-bb/plugin-sdk/next, SDK 0.6.279)
+## hosts resources (@get-bb/plugin-sdk/next, SDK 0.6.324)
 
-Use ctx.hosts.list(), ctx.hosts.byId(id).get() and ctx.on('host.changed', listener) for machine changes and reconnects. Return the disposer from a scoped effect. In an app, useObserve(ctx.hosts.byId(id).observe()) reads a host from the live host list. Only ready snapshots have non-null data. Verify caller scope, ownership, cancellation and app cache release.
+Use ctx.hosts.list(), ctx.hosts.get(id) and ctx.on('host/changed', listener) for machine changes and reconnects. Return the disposer from a scoped effect. In an app, useObserve(ctx.hosts.observe(id)) reads a host from the live host list. Only ready snapshots have non-null data. Verify caller scope, ownership, cancellation and app cache release.
 
-## environments resources (@get-bb/plugin-sdk/next, SDK 0.6.280)
+## environments resources (@get-bb/plugin-sdk/next, SDK 0.6.324)
 
-Use ctx.environments.list({ limit: 20 }) and ctx.environments.byId(id).repos(). Creation requires hold: "plugin" or "user"; the caller provides no plugin ID. In an app, useObserve(ctx.environments.byId(id).observe()) reads the existing live detail cache. Ready data is the environment record, not the legacy hook's display labels. Verify caller scope, ownership, cancellation and app cache release.
+Use ctx.environments.list({ limit: 20 }) and ctx.environments.repos(id). Creation requires hold: "plugin" or "user"; the caller provides no plugin ID. In an app, useObserve(ctx.environments.observe(id)) reads the existing live detail cache. Ready data is the environment record, not the legacy hook's display labels. Verify caller scope, ownership, cancellation and app cache release.
 
-## projects resources (@get-bb/plugin-sdk/next, SDK 0.6.281)
+## projects resources (@get-bb/plugin-sdk/next, SDK 0.6.324)
 
-Use ctx.projects.list({ includePersonal: true }) and ctx.projects.byId(id) for project operations. Branches require a hostId; choose at most one hostId or environmentId for routed file reads. In an app, useObserve(ctx.projects.byId(id).observe()) reads project data from the project list, including the personal project. Verify caller scope, ownership, cancellation and app cache release.
+Use ctx.projects.list({ includePersonal: true }) and ctx.projects.get(id) for one project. Branches require a hostId; choose at most one hostId or environmentId for routed file reads. In an app, useObserve(ctx.projects.observe(id)) reads project data from the project list, including the personal project. Verify caller scope, ownership, cancellation and app cache release.
 
-## Agent configuration (SDK 0.6.282)
+## Agent configuration (SDK 0.6.323)
 
-Inject agents on the server. Use ctx.agents.configure(session => ({ skills: [...] })) for per-session tools, skills and instructions, and ctx.agents.instructions(({ projectId }) => text) for dynamic instructions. Register each once; return null for no dynamic text.
+Grant agent/configure and agent/instructions individually in inject. Use ctx.on('agent/configure', session => ({ skills: [...] })) for per-session selection and ctx.on('agent/instructions', ({ projectId }) => text) for dynamic instructions. One synchronous listener per owner and event. Return null for no dynamic text.
 
 ## Typed agent tools (SDK 0.6.283)
 
 Register ctx.agents.tool({ name, description, input, execute }) on the server. Use a Valibot object or another Standard Schema v1 validator with input JSON Schema export. The handler gets validated output and a call signal scoped to invocation and plugin lifetime.
 
-## Dynamic agent tools and MCP (SDK 0.6.284)
+## Dynamic agent tools and MCP (SDK 0.6.323)
 
-Use ctx.agents.toolSource({ list, execute }) to list tools synchronously per session. Treat dynamic input as unknown and validate it when executing. Use ctx.agents.mcpServers(session => servers) for MCP contributions. Return null to opt out.
+Use ctx.agents.toolSource({ list, execute }) to list tools synchronously per session. Treat dynamic input as unknown and validate it when executing. Grant agent/mcpServers and use ctx.on('agent/mcpServers', session => servers). Return null to opt out.
 
-## Provider discovery (SDK 0.6.285)
+## Provider discovery (SDK 0.6.324)
 
-Inject providers. Use ctx.providers.catalog() for registered providers or ctx.providers.list({ environmentId }) for availability. The synchronous ctx.providers.byId(id) binds models, state, usage and setEnabled. Model reads accept a host plus optional project or an environment, never both.
+Inject providers. Use ctx.providers.catalog() for registered providers or ctx.providers.list({ environmentId }) for availability. Pass the provider ID first to models, state, usage and setEnabled. Model reads accept a host plus optional project or an environment, never both.
 
-## Provider authoring (SDK 0.6.286)
+## Provider authoring (SDK 0.6.323)
 
-Register providers in the server entry with ctx.providers.register(declaration). Choose placement and use serverBridge only for server placement. Registration follows the plugin lifetime. Use provider.contributeEnv and provider.contributeEnvHealth on ctx.providers.byId(id) for per-provider integration.
+Register providers in the server entry with ctx.providers.register(declaration). Choose placement and use serverBridge only for server placement. Registration follows the plugin lifetime. Grant provider/environment and provider/environmentHealth separately. Use ctx.on('provider/environment', resolve, { providerId }) and the same filter for health. Only contributors for this provider are eligible.
 
-## Observable app providers (SDK 0.6.287)
+## Observable app providers (SDK 0.6.324)
 
-Inject providers in an app entry. Read the directory with useObserve(ctx.providers.observe()) or observe models, state and usage via ctx.providers.byId(id). Snapshots are read-only; provider mutations and registration are server-only.
+Inject providers in an app entry. Read the directory with useObserve(ctx.providers.observe()) or use useObserve(ctx.providers.models(id, route)) and similarly state and usage. Snapshots are read-only; provider mutations and registration are server-only.
 
 ## App navigation (SDK 0.6.288)
 
@@ -199,13 +211,13 @@ Inject files from /next on the server. ctx.files.onHost(hostId) binds a host wit
 
 A host-bound file handle also exposes write, mkdir, move, remove and createPreview. Use expectedSha256 to guard edits, null for create-only, and handle a conflict explicitly. Keep rootPath on root-scoped operations. Preview requests accept ttlMs and signal.
 
-## Terminal sessions (SDK 0.6.296)
+## Terminal sessions (SDK 0.6.324)
 
-Inject terminals from /next on the server. list({ scope }) and create({ scope, cols, rows, start }) use thread, environment or host_path scopes. Creation returns a handle with initial metadata. byId(id) binds without reading. Use get, rename(title), resize, input({ dataBase64 }), output({ sinceSeq }), restart and close({ mode: 'if-clean' }). Restart creates a replacement shell rather than replaying the original command. Bind the new session with ctx.terminals.byId((await handle.restart()).id); the old handle keeps its original id.
+Inject terminals from /next on the server. list({ scope }) and create({ scope, cols, rows, start }) use thread, environment or host_path scopes. Creation returns id and initial metadata. Use get(id), rename(id, title), resize(id, size), input(id, { dataBase64 }), output(id, { sinceSeq }), restart(id) and close(id, { mode: 'if-clean' }). Restart returns a replacement session; use its new id.
 
-## Terminal observation (SDK 0.6.297)
+## Terminal observation (SDK 0.6.324)
 
-Inject terminals from /next in an app. useObserve(ctx.terminals.byId(id).observe()) reads session metadata, not the PTY stream. Use output({ sinceSeq, limitChunks }) explicitly for bounded replay. App handles cannot send input, resize, restart or close a session.
+Inject terminals from /next in an app. useObserve(ctx.terminals.observe(id)) reads session metadata, not the PTY stream. Use output(id, { sinceSeq, limitChunks }) explicitly for bounded replay. App entries cannot send input, resize, restart or close a session.
 
 ## File openers and terminal navigation (SDK 0.6.298)
 
@@ -263,25 +275,25 @@ Use ctx.on with thread.changed, project.changed, environment.changed, host.chang
 
 Declare state({ input, output }) next to remote methods. Implement a null-input member with observable(initial), or supply { read, watch } for externally owned data. The app calls useObserve(ctx.remote.alias.member(input)); no request starts during render. Use defineService<Model>(key) for app-local models.
 
-## Observable app threads (@get-bb/plugin-sdk/next, SDK 0.6.277)
+## Observable app threads (@get-bb/plugin-sdk/next, SDK 0.6.324)
 
-The app `threads` token exposes `AppThreads.byId` and `AppThread.observe`
+The app `threads` token exposes `AppThreads.observe(threadId)`
 returning an `Observable<ThreadSnapshot>`. Git and GitHub PR Status use
 this instead of `experimental_useThread`. Audit sidebar-to-detail transitions,
 stable snapshots, subscription sharing and cleanup on app replacement.
 Test doubles: `LoadPluginAppOptions.threads` and `RenderSlotOptions.appContext`.
 See client-context.md and the frontend Context section in Plugin Guide.
 
-## Thread resources (@get-bb/plugin-sdk/next, SDK 0.6.276)
+## Thread resources (@get-bb/plugin-sdk/next, SDK 0.6.324)
 
-`Threads.byId` binds a synchronous `Thread`; `spawn` and `fork` return a
+Thread commands take the ID first. `spawn` and `fork` return a
 `CreatedThread` with its initial snapshot. Review `ThreadInput`, `SendOptions`,
 queue edit/version checks, interaction IDs, metadata ownership and creation
 attribution. List, search, count, batch relationships and metadata stay on the
 collection. Actions, messages, timeline, storage, environments, provider tasks
-and durable events belong to a handle. Check cancellation and cursor ordering
+and durable events take a thread ID. Check cancellation and cursor ordering
 for `events.follow` across replacement and interruption. No new transport.
-See backend-context.md → Thread handles and Plugin Guide → Server Context preview.
+See backend-context.md → Thread methods and Plugin Guide → Server Context preview.
 
 ## Threads and queued messages (@get-bb/plugin-sdk/next, SDK 0.6.275)
 

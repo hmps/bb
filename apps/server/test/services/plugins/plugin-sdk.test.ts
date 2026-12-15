@@ -127,6 +127,7 @@ describe("plugin bb.sdk bind gate", () => {
   let pluginHostArtifacts: PluginHostArtifactRegistry;
   let appUrl: string | null;
   const notifyPluginSignal = vi.fn(() => 0);
+  const requestQueueDrain = vi.fn<() => void>();
   const notifyPluginChanged =
     vi.fn<PluginServiceDeps["hub"]["notifyPluginChanged"]>();
   const onWatchedTargets = vi.fn<PluginServiceDeps["hub"]["onWatchedTargets"]>(
@@ -194,6 +195,7 @@ describe("plugin bb.sdk bind gate", () => {
     workDir = await mkdtemp(join(tmpdir(), "bb-plugin-sdk-test-"));
     notifyPluginSignal.mockClear();
     notifyPluginChanged.mockClear();
+    requestQueueDrain.mockClear();
     onWatchedTargets.mockClear();
     sharedPorts.declareSharedPorts.mockClear();
     sharedPorts.validateSharedPortDeclaration.mockClear();
@@ -209,6 +211,7 @@ describe("plugin bb.sdk bind gate", () => {
       telemetry: createNoopTelemetryService(),
       db,
       pluginHostArtifacts,
+      requestQueueDrain,
       sharedPorts,
       ensureSharedPortTunnel,
       hub: {
@@ -284,6 +287,67 @@ describe("plugin bb.sdk bind gate", () => {
       vi.unstubAllGlobals();
     });
 
+    it("publishes only committed hook decisions and revokes stale rechecks", async () => {
+      const save = vi.fn<(wake: () => Promise<void>) => void>();
+      vi.stubGlobal("__bbSave", save);
+      const body = (action: string, extra = "") =>
+        next(
+          `
+        ctx.on("thread/beforePurge",({threadId})=>{
+          trace.push(threadId+":"+ctx.pluginId);
+          return {action:"${action}"};
+        });
+        const wake=()=>ctx.threads.queue.recheck();
+        globalThis.__bbSave(wake);
+        ${extra}
+      `,
+          '["threads","thread/beforePurge"]',
+        );
+      await install(
+        "earlier",
+        `export default bb=>{
+        bb.experimental_hooks.on("thread.delete_finalize",()=>({action:"proceed"}));
+      }`,
+      );
+      await install("gate", body("wait"));
+      const list = () => service.hooks.listHooks("thread.delete_finalize");
+      const ask = async () => {
+        const records = list();
+        expect(records.map((r) => r.pluginId)).toEqual(["earlier", "gate"]);
+        const record = records[1]!;
+        return service.hooks.invokeHook(record, "finalize", async () =>
+          record.handler({ threadId: "thread", projectId: "project" }),
+        );
+      };
+      expect(await ask()).toEqual({ ok: true, value: { action: "wait" } });
+      const wake = save.mock.calls[0]![0];
+      const old = list()[1]!.handler;
+      const reload = async (source: string) => {
+        await writeFile(join(workDir, "bb-plugin-gate", "server.ts"), source);
+        return service.reload("gate");
+      };
+      expect(await reload(body("proceed", "await wake()"))).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("not active"),
+      });
+      await expect(save.mock.calls[1]![0]()).rejects.toThrow();
+      expect(requestQueueDrain).not.toHaveBeenCalled();
+      expect(await ask()).toEqual({ ok: true, value: { action: "wait" } });
+      await wake();
+      expect(requestQueueDrain).toHaveBeenCalledOnce();
+      expect(await reload(body("proceed"))).toMatchObject({ ok: true });
+      await expect(wake()).rejects.toThrow();
+      expect(() => old({ threadId: "stale", projectId: "project" })).toThrow();
+      expect(await ask()).toEqual({ ok: true, value: { action: "proceed" } });
+      expect(trace).toEqual(["thread:gate", "thread:gate", "thread:gate"]);
+      const latest = save.mock.calls[2]![0];
+      await latest();
+      await service.setEnabled("gate", false);
+      await expect(latest()).rejects.toThrow();
+      expect(requestQueueDrain).toHaveBeenCalledTimes(2);
+      expect(list().map((r) => r.pluginId)).toEqual(["earlier"]);
+    });
+
     it("runs Context install hooks only after a fresh install, in order with V1 handlers", async () => {
       const source = next(
         `
@@ -321,10 +385,10 @@ describe("plugin bb.sdk bind gate", () => {
           "guide",
           next(
             `
-        ctx.agent.configure(({project})=>({instructions:project.name}));
-        ctx.agent.instructions(()=> "Guide");
+        ctx.on("agent/configure",({project})=>({instructions:project.name}));
+        ctx.on("agent/instructions",()=> "Guide");
       `,
-            '{agent:"@bb/agents"}',
+            '{"agent/configure":"@bb/agent/configure","agent/instructions":"@bb/agent/instructions"}',
           ),
         ),
       ).toMatchObject({ status: "running" });
@@ -388,7 +452,7 @@ describe("plugin bb.sdk bind gate", () => {
           "models",
           next(
             `
-        ctx.provide("models:catalog",{async read(){return ctx.providers.byId("codex").models({environmentId:"env",selectedModel:"saved"})}});
+        ctx.provide("models:catalog",{async read(){return ctx.providers.models("codex",{environmentId:"env",selectedModel:"saved"})}});
       `,
             '{providers:"@bb/providers"}',
           ),
@@ -458,8 +522,7 @@ describe("plugin bb.sdk bind gate", () => {
       ).toMatchObject({ status: "running" });
       if (!bound) throw new Error("Resources not available");
       expect(bound).not.toHaveProperty("legacy");
-      const host = bound.hosts.byId("host_test");
-      await expect(host.get()).rejects.toThrow(
+      await expect(bound.hosts.get("host_test")).rejects.toThrow(
         /not available until the server is listening/,
       );
       service.bindSdk({ baseUrl: "http://127.0.0.1:9" });
@@ -483,12 +546,13 @@ describe("plugin bb.sdk bind gate", () => {
       await expect(bound.environments.create(create)).rejects.toThrow();
       expect(requests[2]).toEqual(requests[3]);
       expect(JSON.stringify(requests[2])).toContain("plugin:resources");
-      const project = bound.projects.byId(PERSONAL_PROJECT_ID);
       await stable.projects.branches({
         hostId: "host_test",
         projectId: PERSONAL_PROJECT_ID,
       });
-      await project.branches({ hostId: "host_test" });
+      await bound.projects.branches(PERSONAL_PROJECT_ID, {
+        hostId: "host_test",
+      });
       expect(requests[4]).toEqual(requests[5]);
       const fs = bound.files.onHost("host_test");
       const read = { path: "/repo/a", rootPath: "/repo", ref: "HEAD" };
@@ -497,13 +561,12 @@ describe("plugin bb.sdk bind gate", () => {
       ).rejects.toThrow();
       await expect(fs.read(read)).rejects.toThrow();
       expect(requests[6]).toEqual(requests[7]);
-      const terminal = bound.terminals.byId("term_1");
       await stable.terminals.output({
         terminalId: "term_1",
         sinceSeq: 42,
         limitChunks: 8,
       });
-      await terminal.output({ sinceSeq: 42, limitChunks: 8 });
+      await bound.terminals.output("term_1", { sinceSeq: 42, limitChunks: 8 });
       expect(requests[8]).toEqual(requests[9]);
       await stable.system.config();
       await bound.system.config();
@@ -525,10 +588,10 @@ describe("plugin bb.sdk bind gate", () => {
       expect(requests).toHaveLength(18);
       expect(requests[1]).toEqual(requests[0]);
       await service.setEnabled("resources", false);
-      await expect(host.get()).rejects.toThrow();
-      await expect(project.get()).rejects.toThrow();
+      await expect(bound.hosts.get("host_test")).rejects.toThrow();
+      await expect(bound.projects.get(PERSONAL_PROJECT_ID)).rejects.toThrow();
       await expect(fs.read(read)).rejects.toThrow();
-      await expect(terminal.restart()).rejects.toThrow();
+      await expect(bound.terminals.restart("term_1")).rejects.toThrow();
       await expect(bound.system.config()).rejects.toThrow();
       await expect(bound.edit.reload()).rejects.toThrow();
       expect(requests).toHaveLength(18);
@@ -555,6 +618,7 @@ describe("plugin bb.sdk bind gate", () => {
         ),
       ).toMatchObject({ status: "running" });
       if (!work) throw new Error("not bound");
+      expect(work).not.toHaveProperty("byId");
       const api = work;
       expect(
         service.list().find((p) => p.id === "retry-service")?.context,
@@ -601,7 +665,6 @@ describe("plugin bb.sdk bind gate", () => {
         environment: { type: "project-default" as const },
         prompt: "work",
       };
-      const ref = api.byId(threadId);
       await stable.spawn(spawn);
       await stable.fork({ sourceThreadId: threadId });
       await stable.get({ threadId });
@@ -617,14 +680,14 @@ describe("plugin bb.sdk bind gate", () => {
       await stable.experimental_listDescendants({ threadIds: [threadId] });
       const expected = requests.splice(0);
       expect((await api.spawn(spawn)).id).toBe("created");
-      expect((await ref.fork()).initial.id).toBe("created");
-      await ref.get();
-      await ref.send("work");
-      await ref.metadata.update({ set: { flag: true } });
-      await ref.queue.list();
-      await ref.interactions.list();
-      await ref.events.list({ order: "asc", limit: 10 });
-      await ref.relationships.descendants();
+      expect((await api.fork(threadId)).initial.id).toBe("created");
+      await api.get(threadId);
+      await api.send(threadId, "work");
+      await api.metadata.update(threadId, { set: { flag: true } });
+      await api.queue.list(threadId);
+      await api.interactions.list(threadId);
+      await api.events.list(threadId, { order: "asc", limit: 10 });
+      await api.relationships.descendants(threadId);
       expect(requests).toEqual(expected);
       expect(requests[3]).toEqual([
         expect.any(String),
@@ -636,7 +699,7 @@ describe("plugin bb.sdk bind gate", () => {
       await expect(api.retry(threadId)).rejects.toMatchObject({
         name: "AbortError",
       });
-      await expect(ref.send("late")).rejects.toMatchObject({
+      await expect(api.send(threadId, "late")).rejects.toMatchObject({
         name: "AbortError",
       });
       expect(requests).toHaveLength(0);
