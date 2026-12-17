@@ -313,3 +313,59 @@ export function ManySecretsInThread() {
     </div>
   );
 }
+
+const LONG_PLAN = [
+  "# Taller plan review",
+  "",
+  "## Context",
+  "",
+  "The plan review card shows the plan in a short scroll box. Long plans are hard to read there.",
+  "",
+  ...Array.from({ length: 8 }, (_, index) => [
+    `## Step ${index + 1}`,
+    "",
+    `- Change part ${index + 1} of the card layout and keep the compact default.`,
+    "- Keep the Approve plan and Keep planning actions in view.",
+    "- Verify the result at desktop and phone widths.",
+    "",
+  ]).flat(),
+  "## Verification",
+  "",
+  "Run the app tests and typecheck, then check the card in a browser.",
+].join("\n");
+
+export function LongPlanReview() {
+  return (
+    <div className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col justify-end p-4">
+      <ThreadPendingInteractionBanners
+        threadId="thread-demo"
+        interactions={[
+          {
+            id: "long-plan-demo",
+            threadId: "thread-demo",
+            turnId: "turn-demo",
+            providerId: "claude-code",
+            providerThreadId: "provider-demo",
+            providerRequestId: "request-demo",
+            status: "pending",
+            statusReason: null,
+            createdAt: 1,
+            resolvedAt: null,
+            resolution: null,
+            payload: {
+              kind: "approval",
+              reason: null,
+              availableDecisions: ["allow_once", "deny"],
+              subject: {
+                kind: "plan",
+                itemId: "long-plan-demo",
+                plan: LONG_PLAN,
+                planFilePath: "/workspace/.claude/plans/taller-plan-review.md",
+              },
+            },
+          },
+        ]}
+      />
+    </div>
+  );
+}
