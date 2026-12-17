@@ -272,7 +272,7 @@ export function PendingInteractionShell({
                   title ? "mt-2" : undefined,
                   isFullHeight
                     ? childrenScrollInFullHeight
-                      ? "flex min-h-0 flex-1 flex-col"
+                      ? "flex min-h-36 flex-1 flex-col"
                       : "flex shrink-0 grow flex-col"
                     : undefined,
                 )}
