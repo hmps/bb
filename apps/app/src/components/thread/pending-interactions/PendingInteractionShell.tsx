@@ -31,6 +31,7 @@ interface PendingInteractionShellProps {
   title?: string;
   expandedByDefault: boolean;
   allowFullHeight?: boolean;
+  childrenScrollInFullHeight?: boolean;
   errorMessage?: string | null;
   footer?: ReactNode;
   children?: (isExpanded: boolean) => ReactNode;
@@ -42,6 +43,7 @@ export function PendingInteractionShell({
   title,
   expandedByDefault,
   allowFullHeight = false,
+  childrenScrollInFullHeight = false,
   errorMessage,
   footer,
   children,
@@ -268,7 +270,11 @@ export function PendingInteractionShell({
               <div
                 className={cn(
                   title ? "mt-2" : undefined,
-                  isFullHeight ? "flex shrink-0 grow flex-col" : undefined,
+                  isFullHeight
+                    ? childrenScrollInFullHeight
+                      ? "flex min-h-0 flex-1 flex-col"
+                      : "flex shrink-0 grow flex-col"
+                    : undefined,
                 )}
               >
                 {children(isExpanded)}
