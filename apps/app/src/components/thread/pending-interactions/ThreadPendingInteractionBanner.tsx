@@ -26,6 +26,7 @@ import { Icon } from "@bb/shared-ui/icon";
 import { MarkdownPreview } from "@/components/ui/markdown-preview.js";
 import { getDetailScrollMaxHeightClass } from "@/components/ui/detail-scroll-size.js";
 import { UserQuestionAnswerForm } from "@/components/thread/user-questions/UserQuestionInteractionContent.js";
+import { useQuestionFormHost } from "@/components/thread/user-questions/question-form-host-context";
 import { useResolveThreadPendingInteraction } from "@/hooks/mutations/thread-interaction-mutations";
 import { PluginPendingInteractionComposer } from "@/components/plugin/PluginPendingInteractionComposer";
 import {
@@ -240,6 +241,8 @@ function PlanReviewRequestBanner({
       expandedByDefault={!collapsedByDefault}
       errorMessage={errorMessage}
       testId="plan-review-banner"
+      allowFullHeight
+      childrenScrollInFullHeight
       footer={
         <ApprovalDecisionButtons
           decisions={approval.availableDecisions}
@@ -250,27 +253,44 @@ function PlanReviewRequestBanner({
         />
       }
     >
-      {() => (
-        <div
-          className="overflow-hidden rounded-lg border border-border bg-card"
-          data-testid="plan-review-request"
-        >
-          <div
-            className={cn(
-              getDetailScrollMaxHeightClass("base"),
-              "overflow-auto px-3 py-2",
-            )}
-          >
-            <MarkdownPreview content={plan} className="text-xs" />
-          </div>
-          {planFilePath ? (
-            <p className="break-all border-t border-border px-3 py-2 font-mono text-xs text-muted-foreground">
-              {planFilePath}
-            </p>
-          ) : null}
-        </div>
-      )}
+      {() => <PlanReviewDocument plan={plan} planFilePath={planFilePath} />}
     </PendingInteractionShell>
+  );
+}
+
+function PlanReviewDocument({
+  plan,
+  planFilePath,
+}: {
+  plan: string;
+  planFilePath: string | null;
+}) {
+  const { fullHeight } = useQuestionFormHost();
+  return (
+    <div
+      className={cn(
+        "overflow-hidden rounded-lg border border-border bg-card",
+        fullHeight && "flex min-h-0 flex-1 flex-col",
+      )}
+      data-testid="plan-review-request"
+    >
+      <div
+        data-testid="plan-review-scroll"
+        className={cn(
+          fullHeight
+            ? "min-h-0 flex-1 px-4 py-3"
+            : cn(getDetailScrollMaxHeightClass("base"), "px-3 py-2"),
+          "overflow-auto",
+        )}
+      >
+        <MarkdownPreview content={plan} className="text-xs" />
+      </div>
+      {planFilePath ? (
+        <p className="shrink-0 break-all border-t border-border px-3 py-2 font-mono text-xs text-muted-foreground">
+          {planFilePath}
+        </p>
+      ) : null}
+    </div>
   );
 }
 

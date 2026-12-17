@@ -243,6 +243,24 @@ describe("ThreadPendingInteractionBanner request family", () => {
     );
   });
 
+  it("grows a plan review to full height for reading and keeps its actions in view", () => {
+    renderBanner(planReview);
+    const shell = screen.getByTestId("plan-review-banner");
+    const scroll = screen.getByTestId("plan-review-scroll");
+    expect(shell.hasAttribute("data-full-height")).toBe(false);
+    expect(scroll.className).toContain("max-h-[288px]");
+
+    fireEvent.click(screen.getByRole("button", { name: "Full height" }));
+    expect(shell.hasAttribute("data-full-height")).toBe(true);
+    expect(scroll.className).not.toContain("max-h-[288px]");
+    expect(scroll.className).toContain("flex-1");
+    expect(screen.getByRole("button", { name: "Approve plan" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Exit full height" }));
+    expect(shell.hasAttribute("data-full-height")).toBe(false);
+    expect(scroll.className).toContain("max-h-[288px]");
+  });
+
   it("allows collapsing a plan review and opens the next plan request independently", () => {
     const client = new QueryClient();
     const view = render(
