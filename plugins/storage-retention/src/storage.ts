@@ -77,8 +77,6 @@ const cachedScanSchema = z.object({
     }),
   ),
   externalWorktrees: z.array(externalWorktreeScanSchema).default([]),
-  // Targets whose size the scan could not measure within its time limit.
-  // Their sizes come from the previous scan, or are missing.
   unmeasuredCount: z.number().int().nonnegative().default(0),
 });
 type Scan = z.infer<typeof cachedScanSchema>;

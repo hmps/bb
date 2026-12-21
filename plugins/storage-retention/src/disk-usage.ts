@@ -596,7 +596,6 @@ async function walkLoop(
     try {
       const outcome = await Promise.race([...inFlight, limitHit]);
       if (outcome === "limit") {
-        // Stop at the limit. Tasks in flight end after their current call.
         for (const task of inFlight) task.catch(() => undefined);
         throw new DuLimitError();
       }
