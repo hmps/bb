@@ -1051,6 +1051,12 @@ function StoragePage({
                     <p title={new Date(report.scannedAt).toLocaleString()}>
                       Scanned {ago(report.scannedAt)}
                     </p>
+                    {report.incomplete && (
+                      <p>
+                        Some sizes could not be measured in time. Totals can be
+                        out of date or too low.
+                      </p>
+                    )}
                     {scanNotice}
                   </div>
                 </section>

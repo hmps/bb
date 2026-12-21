@@ -3552,3 +3552,72 @@ it("clears already archived threads when deleting storage on archive is turned o
     await host.harness.dispose();
   }
 });
+
+it("keeps the previous totals and marks the report incomplete when a scan times out", async () => {
+  const threads = [makeThreadResponse({ id: "thr_one", status: "idle" })];
+  let timedOut = false;
+  const host = createFakePluginHost({
+    pluginId: "storage-retention",
+    experimental_hostEntry: true,
+    experimental_callHostRpc: async (call) => {
+      if (call.method === "homeDirectory") return "/missing-home";
+      if (call.method === "capacity")
+        return { totalBytes: 10000, freeBytes: 5000 };
+      if (call.method === "measure")
+        return {
+          targets: [
+            timedOut
+              ? { outcome: "unknown", path: "/storage" }
+              : {
+                  outcome: "measured",
+                  path: "/storage",
+                  sizeBytes: 1000,
+                  children: [
+                    { name: "thr_one", sizeBytes: 1000, empty: false },
+                  ],
+                },
+          ],
+          largeFiles: [],
+        };
+      throw new Error(`Unexpected host method ${call.method}`);
+    },
+    sdk: {
+      projects: { list: async () => [] },
+      hosts: {
+        list: async () => [
+          makeHostResponse({ id: "host_test", status: "connected" }),
+        ],
+        get: async ({ hostId }) => ({
+          ...makeHostResponse({ id: hostId, status: "connected" }),
+          threadStorageRootPath: "/storage",
+        }),
+      },
+      threads: {
+        list: async () => threads,
+        get: async ({ threadId }) =>
+          threads.find((thread) => thread.id === threadId)!,
+      },
+      environments: { list: async () => [] },
+    },
+  });
+  const read = async () =>
+    hostStorageResponseSchema.parse(
+      await host.harness.callRpc("host", { hostId: "host_test" }),
+    ).report;
+  try {
+    await plugin(host.bb);
+    await host.harness.callRpc("scanHost", { hostId: "host_test" });
+    await expect.poll(async () => (await read())?.activeThreadBytes).toBe(1000);
+    expect((await read())?.incomplete).toBe(false);
+    const firstScan = (await read())?.scannedAt ?? 0;
+    timedOut = true;
+    await host.harness.callRpc("scanHost", { hostId: "host_test" });
+    await expect
+      .poll(async () => (await read())?.scannedAt ?? 0)
+      .toBeGreaterThanOrEqual(firstScan);
+    await expect.poll(async () => (await read())?.incomplete).toBe(true);
+    expect((await read())?.activeThreadBytes).toBe(1000);
+  } finally {
+    await host.harness.dispose();
+  }
+});

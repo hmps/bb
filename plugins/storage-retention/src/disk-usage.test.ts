@@ -714,6 +714,42 @@ describe.runIf(isPosix)("measureDiskUsage limits", () => {
     ]);
   });
 
+  it("stops the walker at the job budget and reports unknown", async () => {
+    const root = await makeTempDir();
+    const target = path.join(root, "target");
+    await writeFile(path.join(target, "a", "file.txt"), 1000);
+    const originalReaddir = fs.readdir;
+    vi.spyOn(fs, "readdir").mockImplementation(async (...args) => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      return originalReaddir(...args);
+    });
+    const started = Date.now();
+    const result = await measure(
+      [{ path: target, perChild: true }],
+      { ...walkerOptions, budgetMs: 30 },
+      2_000,
+    );
+    expect(result.targets).toEqual([{ outcome: "unknown", path: target }]);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("stops the walker at the per-target time limit", async () => {
+    const root = await makeTempDir();
+    const target = path.join(root, "target");
+    await writeFile(path.join(target, "a", "file.txt"), 1000);
+    const originalReaddir = fs.readdir;
+    vi.spyOn(fs, "readdir").mockImplementation(async (...args) => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      return originalReaddir(...args);
+    });
+    const result = await measure(
+      [{ path: target, perChild: false }],
+      { ...walkerOptions, duTimeoutMs: 30 },
+      5_000,
+    );
+    expect(result.targets).toEqual([{ outcome: "unknown", path: target }]);
+  });
+
   it("never runs two measurements at the same time", async () => {
     const root = await makeTempDir();
     const target = path.join(root, "target");

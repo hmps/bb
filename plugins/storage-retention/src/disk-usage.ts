@@ -124,6 +124,8 @@ interface WalkEntry {
 interface Walk {
   measurement: Measurement;
   signal: AbortSignal;
+  limit: number;
+  stopped: boolean;
   pending: WalkEntry[];
   multiplyLinkedInodes: Set<string>;
 }
@@ -538,6 +540,7 @@ function countedBytes(walk: Walk, stats: Stats): number {
 }
 
 async function visitEntry(walk: Walk, entry: WalkEntry): Promise<void> {
+  if (walk.stopped || Date.now() >= walk.limit) return;
   const stats = await lstatEntry(walk.signal, entry.path);
   if (stats === null) return;
   const sizeBytes = countedBytes(walk, stats);
@@ -554,11 +557,33 @@ async function visitEntry(walk: Walk, entry: WalkEntry): Promise<void> {
 
 async function walkPending(walk: Walk, concurrency: number): Promise<void> {
   const inFlight = new Set<Promise<void>>();
+  let limitTimer: NodeJS.Timeout | undefined;
+  const limitHit = new Promise<"limit">((resolve) => {
+    limitTimer = setTimeout(
+      () => resolve("limit"),
+      Math.max(0, walk.limit - Date.now()),
+    );
+  });
+  try {
+    await walkLoop(walk, concurrency, inFlight, limitHit);
+  } finally {
+    clearTimeout(limitTimer);
+    walk.stopped = true;
+  }
+}
+
+async function walkLoop(
+  walk: Walk,
+  concurrency: number,
+  inFlight: Set<Promise<void>>,
+  limitHit: Promise<"limit">,
+): Promise<void> {
   for (;;) {
     if (walk.signal.aborted) {
       await Promise.allSettled(inFlight);
       walk.signal.throwIfAborted();
     }
+    if (Date.now() >= walk.limit) throw new DuLimitError();
     while (inFlight.size < concurrency && walk.pending.length > 0) {
       const entry = walk.pending.pop();
       if (entry === undefined) break;
@@ -569,11 +594,32 @@ async function walkPending(walk: Walk, concurrency: number): Promise<void> {
     }
     if (inFlight.size === 0) return;
     try {
-      await Promise.race(inFlight);
+      const outcome = await Promise.race([...inFlight, limitHit]);
+      if (outcome === "limit") {
+        for (const task of inFlight) task.catch(() => undefined);
+        throw new DuLimitError();
+      }
     } catch (error) {
+      if (error instanceof DuLimitError) throw error;
       await Promise.allSettled(inFlight);
       throw error;
     }
+  }
+}
+
+async function withinLimit<T>(limit: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new DuLimitError()),
+      Math.max(0, limit - Date.now()),
+    );
+  });
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -581,6 +627,8 @@ function startWalk(measurement: Measurement): Walk {
   return {
     measurement,
     signal: measurement.signal,
+    limit: Math.min(measurement.deadline, Date.now() + measurement.duTimeoutMs),
+    stopped: false,
     pending: [],
     multiplyLinkedInodes: new Set(),
   };
@@ -595,9 +643,9 @@ async function walkEntryTotal(
   const walk = startWalk(measurement);
   const bucket: SizeBucket = { sizeBytes: countedBytes(walk, stats) };
   if (stats.isDirectory()) {
-    for (const child of await readDirectoryEntries(
-      measurement.signal,
-      entryPath,
+    for (const child of await withinLimit(
+      walk.limit,
+      readDirectoryEntries(measurement.signal, entryPath),
     )) {
       walk.pending.push({ path: path.join(entryPath, child.name), bucket });
     }
@@ -613,7 +661,10 @@ async function measureDirectoryWithWalker(
   targetStats: Stats,
 ): Promise<MeasuredTarget> {
   const walk = startWalk(measurement);
-  const entries = await readDirectoryEntries(measurement.signal, targetPath);
+  const entries = await withinLimit(
+    walk.limit,
+    readDirectoryEntries(measurement.signal, targetPath),
+  );
   const own: SizeBucket = { sizeBytes: countedBytes(walk, targetStats) };
   const children = entries.map((entry) => ({
     name: entry.name,
@@ -643,19 +694,22 @@ async function measureDirectoryWithWalker(
       (total, child) => total + child.sizeBytes,
       own.sizeBytes,
     ),
-    children: await mapWithConcurrency(
-      children,
-      measurement.walkerConcurrency,
-      measurement.signal,
-      async ({ directory, ...child }) => ({
-        ...child,
-        empty:
-          directory &&
-          (await isEmptyDirectory(
-            measurement.signal,
-            path.join(targetPath, child.name),
-          )),
-      }),
+    children: await withinLimit(
+      walk.limit,
+      mapWithConcurrency(
+        children,
+        measurement.walkerConcurrency,
+        measurement.signal,
+        async ({ directory, ...child }) => ({
+          ...child,
+          empty:
+            directory &&
+            (await isEmptyDirectory(
+              measurement.signal,
+              path.join(targetPath, child.name),
+            )),
+        }),
+      ),
     ),
   };
 }
@@ -695,7 +749,18 @@ async function measureTarget(
       measurement.duCommand = null;
     }
   }
-  return measureDirectoryWithWalker(measurement, target, targetPath, stats);
+  try {
+    return await measureDirectoryWithWalker(
+      measurement,
+      target,
+      targetPath,
+      stats,
+    );
+  } catch (error) {
+    if (error instanceof DuLimitError)
+      return { outcome: "unknown", path: target.path };
+    throw error;
+  }
 }
 
 export async function measureDiskUsage(

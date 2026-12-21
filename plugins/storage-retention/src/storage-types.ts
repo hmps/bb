@@ -92,6 +92,7 @@ export const developerStorageSchema = developerStorageScanSchema.extend({
 export const hostStorageReportSchema = z.object({
   hostId: z.string(),
   scannedAt: z.number(),
+  incomplete: z.boolean().default(false),
   disk: z
     .object({ totalBytes: byteCountSchema, freeBytes: byteCountSchema })
     .nullable(),
