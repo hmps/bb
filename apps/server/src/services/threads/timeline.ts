@@ -2606,6 +2606,9 @@ function projectTimelineTurnSummaryDetails(
     ...eventRows,
     ...laterInteractionRows,
   ]);
+  const seesLaterSettle = laterInteractionRows.some(
+    (row) => row.sequence > contextSequenceCutoff,
+  );
   const turnLifecycleRows = listStoredEventRows(db, {
     threadId: thread.id,
     afterSequence:
@@ -2613,9 +2616,13 @@ function projectTimelineTurnSummaryDetails(
         (minSequence, row) => Math.min(minSequence, row.sequence),
         readRange.sequenceStart,
       ) - 1,
-    beforeSequence: contextSequenceCutoff + 1,
+    beforeSequence:
+      (seesLaterSettle ? snapshot.maxSeq : contextSequenceCutoff) + 1,
     types: ["turn/started", "turn/completed"],
-  });
+  }).filter(
+    (row) =>
+      row.sequence <= contextSequenceCutoff || row.turnId === options.turnId,
+  );
   const wholeItemEventRows = ensureSequenceWindowWholeItemRows(db, {
     beforeSequence: detailsWindow.beforeSequence,
     maxInlineOutputChars: detailsInlineOutputLimit,

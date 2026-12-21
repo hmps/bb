@@ -349,6 +349,126 @@ describe("public timeline turn summary details", () => {
     });
   });
 
+  it("leaves a plugin form settled mid-turn out of each segment's details", async () => {
+    await withTestHarness(async (harness) => {
+      const { environment, thread } = seedThreadFixture(harness);
+      const eventContext = {
+        threadId: thread.id,
+        environmentId: environment.id,
+        providerThreadId: "provider-thread-1",
+      };
+      const turn = { ...eventContext, scope: turnScope("turn-1") };
+      const pluginForm = (sequence: number, status: "pending" | "resolved") =>
+        seedEvent(harness.deps, {
+          ...eventContext,
+          scope: threadScope(),
+          sequence,
+          type: "system/interaction/lifecycle",
+          data: {
+            interaction: {
+              id: "plugin-decisions",
+              status,
+              statusReason: null,
+              origin: {
+                kind: "plugin",
+                pluginId: "bb--decisions",
+                rendererId: "decisions",
+              },
+              payload: { kind: "plugin", title: "Pick a storage plan" },
+              resolution:
+                status === "resolved"
+                  ? {
+                      kind: "plugin_submitted",
+                      description: { title: "Decided: Pick a store → SQLite" },
+                    }
+                  : null,
+            },
+          },
+        });
+      const command = (sequence: number, id: string) =>
+        seedEvent(harness.deps, {
+          ...turn,
+          sequence,
+          type: "item/completed",
+          data: {
+            item: {
+              type: "commandExecution",
+              id,
+              command: `echo ${id}`,
+              cwd: "/tmp/test",
+              status: "completed",
+              approvalStatus: null,
+              exitCode: 0,
+              aggregatedOutput: id,
+            },
+          },
+        });
+      seedEvent(harness.deps, {
+        ...turn,
+        sequence: 1,
+        type: "turn/started",
+        data: {},
+      });
+      command(2, "before-form");
+      pluginForm(3, "pending");
+      command(4, "while-waiting");
+      pluginForm(5, "resolved");
+      command(6, "after-form");
+      seedEvent(harness.deps, {
+        ...turn,
+        sequence: 7,
+        type: "item/completed",
+        data: {
+          item: { type: "agentMessage", id: "done", text: "Done." },
+        },
+      });
+      seedEvent(harness.deps, {
+        ...turn,
+        sequence: 8,
+        type: "turn/completed",
+        data: { status: "completed" },
+      });
+
+      const timelineResponse = await harness.app.request(
+        `/api/v1/threads/${thread.id}/timeline`,
+      );
+      const timeline = threadTimelineResponseSchema.parse(
+        await readJson(timelineResponse),
+      );
+      expect(timeline.rows).toContainEqual(
+        expect.objectContaining({
+          workKind: "form",
+          lifecycle: "submitted",
+          sourceSeqStart: 5,
+        }),
+      );
+      const turnRows = timeline.rows.filter(
+        (row): row is TimelineTurnRow => row.kind === "turn",
+      );
+      const detailCallIds: string[] = [];
+      for (const turnRow of turnRows) {
+        const detailsResponse = await harness.app.request(
+          `/api/v1/threads/${thread.id}/timeline/turn-summary-details?turnId=${turnRow.turnId}&sourceSeqStart=${turnRow.sourceSeqStart}&sourceSeqEnd=${turnRow.sourceSeqEnd}`,
+        );
+        expect(detailsResponse.status).toBe(200);
+        const details = timelineTurnSummaryDetailsResponseSchema.parse(
+          await readJson(detailsResponse),
+        );
+        for (const row of details.rows) {
+          expect(row).not.toMatchObject({ workKind: "form" });
+          if (row.kind === "work" && "callId" in row) {
+            detailCallIds.push(String(row.callId));
+          }
+        }
+      }
+      expect(detailCallIds).toEqual([
+        "before-form",
+        "while-waiting",
+        "after-form",
+      ]);
+    });
+  });
+
   it.each([
     { range: 4, description: "another turn's work" },
     { range: 5, description: "a standalone thread event" },
