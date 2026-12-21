@@ -6,7 +6,11 @@ import {
   makePluginAgentConfigurationContext,
 } from "@get-bb/plugin-sdk/testing";
 import plugin from "./server.js";
-import { DECISIONS_RENDERER_ID } from "./contracts.js";
+import {
+  DECISIONS_RENDERER_ID,
+  type InteractionResponse,
+} from "./contracts.js";
+import { decisionTraceSchema } from "./trace.js";
 import {
   DISMISSED_MESSAGE,
   TOOL_NAME,
@@ -114,6 +118,67 @@ describe("request_decisions", () => {
         "Decision 2 — Where do backups go?: Both, S3 first",
       ].join("\n"),
     );
+  });
+
+  it("describes an answer as a trace with the question and the pick", async () => {
+    const host = createHost();
+    const { call, pending } = await openCard(host);
+    const value: InteractionResponse = {
+      answers: [{ option: 1 }, { text: "Both, S3 first" }],
+    };
+
+    const description = await pending.describeSubmission?.(value);
+    host.harness.submitInteraction(pending.id, value);
+    await call;
+
+    expect(description?.title).toBe(
+      "Decided: Which database should we use? → SQLite (+1 more)",
+    );
+    expect(description?.detail).toBe(
+      [
+        "- Decision 1 — Which database should we use?: SQLite",
+        "- Decision 2 — Where do backups go?: Both, S3 first",
+      ].join("\n"),
+    );
+    const trace = decisionTraceSchema.parse(description?.payload);
+    expect(trace.request.decisions[0]?.question).toBe(
+      "Which database should we use?",
+    );
+    expect(trace.request.decisions[0]?.context).toBe(
+      "We need **one** store for the queue.",
+    );
+    expect(trace.response.answers).toEqual(value.answers);
+  });
+
+  it("keeps the trace within the host limits for long answers", async () => {
+    const host = createHost();
+    const { call, pending } = await openCard(host);
+    const long = "x".repeat(2000);
+    const value = { answers: [{ text: long }, { text: long }] };
+
+    const description = await pending.describeSubmission?.(value);
+    host.harness.cancelInteraction(pending.id);
+    await call;
+
+    expect(description?.title?.length).toBeLessThanOrEqual(160);
+    expect(description?.title).toMatch(
+      /^Decided: Which database .*… \(\+1 more\)$/u,
+    );
+    expect(description?.detail?.length).toBeLessThanOrEqual(280);
+    expect(decisionTraceSchema.parse(description?.payload).response).toEqual(
+      value,
+    );
+  });
+
+  it("labels a card that closes without answers", async () => {
+    const host = createHost();
+    const { call, pending } = await openCard(host);
+    expect(pending.presentation?.label).toEqual({
+      pending: "Waiting for decisions",
+      completed: "Not decided: Pick a storage plan",
+    });
+    host.harness.cancelInteraction(pending.id);
+    await call;
   });
 
   it("tells the agent to continue when the user dismisses the card", async () => {

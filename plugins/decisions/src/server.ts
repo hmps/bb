@@ -4,6 +4,7 @@ import type {
   PluginAgentToolResult,
 } from "@get-bb/plugin-sdk";
 import { composeDecisionAnswer } from "./answer.js";
+import { closedLabel, describeAnswer } from "./trace.js";
 import {
   DECISIONS_RENDERER_ID,
   interactionResponseSchema,
@@ -65,23 +66,6 @@ export function isUserReply(
   );
 }
 
-function describeAnswer(payload: InteractionPayload, value: unknown) {
-  const parsed = interactionResponseSchema.safeParse(value);
-  if (!parsed.success) return {};
-  try {
-    const text = composeDecisionAnswer(payload, parsed.data);
-    return {
-      title: `Decided: ${payload.headline}`,
-      detail: text
-        .split("\n")
-        .map((line) => `- ${line}`)
-        .join("\n"),
-    };
-  } catch {
-    return {};
-  }
-}
-
 export default function plugin(bb: BbPluginApi) {
   const openCards = new Map<string, Set<OpenDecisionCard>>();
 
@@ -140,7 +124,7 @@ export default function plugin(bb: BbPluginApi) {
             presentation: {
               label: {
                 pending: "Waiting for decisions",
-                completed: "Decided",
+                completed: closedLabel(payload),
               },
               icon: { glyph: "ListTodo" },
             },

@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 export const DECISIONS_RENDERER_ID = "decisions";
+export const DECISIONS_PLUGIN_ID = "bb--decisions";
+export const DECISIONS_TIMELINE_KIND = `${DECISIONS_PLUGIN_ID}/${DECISIONS_RENDERER_ID}`;
 
 export const MAX_DECISIONS = 6;
 export const MAX_OWN_ANSWER_LENGTH = 2000;

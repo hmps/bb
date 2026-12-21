@@ -12,6 +12,8 @@ Any agent can stop and ask you for one or more decisions. Each decision shows as
 
 The `request_decisions` tool is available to every provider. The card stays open after the agent ends its turn. When every decision has a pick, the answers go to the agent as one line per decision: `Decision N — <question>: <answer>`.
 
+Every answered card leaves one line in the thread timeline where you answered it, such as `Decided: <question> → <your pick>`. Expand the line to see each question, its context, all options, and what you picked. A card that closes without answers leaves a `Not decided: <headline>` line. Answers from the CLI or from another plugin leave the same line.
+
 If you write a message in the thread instead, the card closes and the agent reads your message as the answer. Dismissing a card or letting it expire does not restart an idle agent. Cards expire after 7 days by default; choose a shorter time with the Decision timeout setting.
 
 ## Answer from the CLI
