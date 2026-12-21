@@ -677,3 +677,65 @@ describe("measureDiskUsage", () => {
     },
   );
 });
+
+describe.runIf(isPosix)("measureDiskUsage limits", () => {
+  it("reports unknown, not zero, when a du call hits its time limit", async () => {
+    const root = await makeTempDir();
+    const target = path.join(root, "target");
+    await fs.mkdir(target);
+    const fakeDu = await writeFakeDu(root, "exec sleep 30");
+    const started = Date.now();
+    const result = await measure([{ path: target, perChild: false }], {
+      ...duOptions,
+      duCommand: fakeDu,
+      duTimeoutMs: 200,
+    });
+    expect(result.targets).toEqual([{ outcome: "unknown", path: target }]);
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it("marks targets the job budget never reaches as unknown", async () => {
+    const root = await makeTempDir();
+    const first = path.join(root, "first");
+    const second = path.join(root, "second");
+    await fs.mkdir(first);
+    await fs.mkdir(second);
+    const fakeDu = await writeFakeDu(root, "exec sleep 30");
+    const result = await measure(
+      [
+        { path: first, perChild: false },
+        { path: second, perChild: false },
+      ],
+      { ...duOptions, duCommand: fakeDu, duTimeoutMs: 60_000, budgetMs: 200 },
+    );
+    expect(result.targets.map((t) => t.outcome)).toEqual([
+      "unknown",
+      "unknown",
+    ]);
+  });
+
+  it("never runs two measurements at the same time", async () => {
+    const root = await makeTempDir();
+    const target = path.join(root, "target");
+    await fs.mkdir(target);
+    const log = path.join(root, "log");
+    const fakeDu = await writeFakeDu(
+      root,
+      `echo start >> '${log}'; sleep 0.3; echo end >> '${log}'; printf '4\\t%s\\n' "$3"`,
+    );
+    await Promise.all(
+      [1, 2].map(() =>
+        measure([{ path: target, perChild: false }], {
+          ...duOptions,
+          duCommand: fakeDu,
+        }),
+      ),
+    );
+    expect((await fs.readFile(log, "utf8")).trim().split("\n")).toEqual([
+      "start",
+      "end",
+      "start",
+      "end",
+    ]);
+  });
+});
