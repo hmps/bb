@@ -300,6 +300,13 @@ function mergePluginFormLifecycleMessage(
   if (wasTerminal) {
     return;
   }
+  if (isTerminalLifecycleStatus(incoming.status)) {
+    existing.sourceEvent = incoming.sourceEvent;
+    existing.sourceSeqStart = incoming.sourceSeqStart;
+    existing.sourceSeqEnd = incoming.sourceSeqEnd;
+    existing.createdAt = incoming.createdAt;
+    existing.startedAt = incoming.startedAt;
+  }
   existing.lifecycle = incoming.lifecycle;
   existing.title = incoming.title;
   existing.statusReason = incoming.statusReason;

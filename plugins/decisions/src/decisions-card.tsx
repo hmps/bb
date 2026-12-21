@@ -11,6 +11,7 @@ import {
   experimental_useQuestionFormHost,
   type PluginPendingInteractionProps,
 } from "@get-bb/plugin-sdk/app";
+import { ActivityMotion } from "@/components/ui/activity-motion";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -298,7 +299,11 @@ function DecisionsForm({
             }}
           >
             {busy ? (
-              <Icon name="Spinner" className="size-3 animate-spin" />
+              <ActivityMotion
+                motion="spin"
+                icon="Spinner"
+                iconClassName="size-3"
+              />
             ) : null}
             Submit
           </Button>

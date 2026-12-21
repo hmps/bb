@@ -5,6 +5,7 @@ import type {
   TimelineConversationRow,
   TimelineDelegationWorkRow,
   TimelineFileChangeWorkRow,
+  TimelineFormWorkRow,
   TimelineRowBase,
   TimelineRowStatus,
   TimelineToolWorkRow,
@@ -860,6 +861,68 @@ describe("reasoning within activity groups", () => {
       "work",
     ]);
     expect(rows[1]?.id).toBe("warning");
+  });
+});
+
+describe("settled plugin forms", () => {
+  function formRow(
+    lifecycle: TimelineFormWorkRow["lifecycle"],
+    sourceSeqStart: number,
+  ): TimelineFormWorkRow {
+    return {
+      ...baseRow(`form-${lifecycle}`, { sourceSeqStart, turnId: null }),
+      kind: "work",
+      workKind: "form",
+      status: lifecycle === "pending" ? "pending" : "completed",
+      interactionId: "pint-1",
+      pluginId: "bb--decisions",
+      rendererId: "decisions",
+      title: "Pick a storage plan",
+      lifecycle,
+      statusReason: null,
+      presentation: {
+        label: {
+          pending: "Waiting for decisions",
+          completed: "Pick a storage plan",
+        },
+        icon: { glyph: "ListTodo" },
+      },
+      payload: null,
+    };
+  }
+
+  it("keeps an answered form visible between the work around it", () => {
+    const rows = buildTimelineViewRows([
+      commandRow({ id: "before", sourceSeqStart: 1 }),
+      formRow("submitted", 2),
+      commandRow({ id: "after", sourceSeqStart: 3 }),
+      assistantRow({ id: "reply", sourceSeqStart: 4 }),
+    ]);
+    expect(rows.map((row) => row.id)).toEqual([
+      "before",
+      "form-submitted",
+      "after",
+      "reply",
+    ]);
+  });
+
+  it("keeps a closed form visible and still folds a waiting one", () => {
+    const closed = buildTimelineViewRows([
+      formRow("cancelled", 1),
+      commandRow({ id: "after", sourceSeqStart: 2 }),
+      commandRow({ id: "more", sourceSeqStart: 3 }),
+      assistantRow({ id: "reply", sourceSeqStart: 4 }),
+    ]);
+    expect(closed[0]?.id).toBe("form-cancelled");
+    const waiting = buildTimelineViewRows([
+      formRow("pending", 1),
+      commandRow({ id: "after", sourceSeqStart: 2 }),
+      assistantRow({ id: "reply", sourceSeqStart: 3 }),
+    ]);
+    expect(waiting.map((row) => row.kind)).toEqual([
+      "step-summary",
+      "conversation",
+    ]);
   });
 });
 

@@ -2307,7 +2307,7 @@ describe("buildThreadTimelineFromEvents", () => {
     expect(collectSystemRows(rows)).toEqual([]);
   });
 
-  it("places a plugin request made during a running turn at its point in that turn", () => {
+  it("places a plugin request settled during a running turn at its settle point in that turn", () => {
     const pluginRequest = (
       seq: number,
       status: "pending" | "resolved",
@@ -2369,9 +2369,93 @@ describe("buildThreadTimelineFromEvents", () => {
         if (row.workKind === "tool") return [row.toolName];
         return [];
       }),
-    ).toEqual(["before_request", "pint-plugin", "after_request", "latest"]);
+    ).toEqual(["before_request", "after_request", "pint-plugin", "latest"]);
     expect(flattened.at(-1)).toEqual(
       expect.objectContaining({ workKind: "tool", toolName: "latest" }),
+    );
+  });
+
+  it("shows a plugin request answered after its turn ended where the user answered it", () => {
+    const pluginRequest = (
+      seq: number,
+      status: "pending" | "resolved",
+    ): ThreadEventWithMeta => ({
+      event: {
+        type: "system/interaction/lifecycle",
+        threadId: "thread-1",
+        scope: threadScope(),
+        interaction: {
+          id: "pint-decisions",
+          status,
+          statusReason: null,
+          origin: {
+            kind: "plugin",
+            pluginId: "bb--decisions",
+            rendererId: "decisions",
+          },
+          payload: { kind: "plugin", title: "Pick a name" },
+          resolution:
+            status === "resolved"
+              ? {
+                  kind: "plugin_submitted",
+                  description: { title: "Decided: Pick a name → Radar" },
+                }
+              : null,
+        },
+      },
+      meta: { id: `event-${seq}`, seq, createdAt: seq },
+    });
+    const inTurn = (
+      eventWithMeta: ThreadEventWithMeta,
+      turnId: string,
+    ): ThreadEventWithMeta => ({
+      ...eventWithMeta,
+      event: { ...eventWithMeta.event, scope: turnScope(turnId) },
+    });
+    const rows = buildTimelineRows([
+      inTurn(turnStartedEvent({ seq: 1 }), "turn-ask"),
+      inTurn(
+        toolCallItemEvent({
+          itemId: "ask",
+          seq: 2,
+          tool: "request_decisions",
+          type: "item/completed",
+        }),
+        "turn-ask",
+      ),
+      pluginRequest(3, "pending"),
+      inTurn(turnCompletedEvent({ seq: 4 }), "turn-ask"),
+      pluginRequest(5, "resolved"),
+      inTurn(turnStartedEvent({ seq: 6 }), "turn-reply"),
+      inTurn(
+        toolCallItemEvent({
+          itemId: "reply",
+          seq: 7,
+          tool: "after_answer",
+          type: "item/completed",
+        }),
+        "turn-reply",
+      ),
+      inTurn(turnCompletedEvent({ seq: 8 }), "turn-reply"),
+    ]);
+
+    const formIndex = rows.findIndex(
+      (row) => row.kind === "work" && row.workKind === "form",
+    );
+    expect(rows[formIndex]).toEqual(
+      expect.objectContaining({
+        interactionId: "pint-decisions",
+        lifecycle: "submitted",
+        presentation: expect.objectContaining({
+          title: "Decided: Pick a name → Radar",
+        }),
+      }),
+    );
+    expect(rows.slice(0, formIndex).some((row) => row.kind === "turn")).toBe(
+      true,
+    );
+    expect(rows.slice(formIndex + 1).some((row) => row.kind === "turn")).toBe(
+      true,
     );
   });
 

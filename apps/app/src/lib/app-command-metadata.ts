@@ -143,11 +143,7 @@ export const APP_COMMAND_GROUPS: readonly AppCommandGroup[] = [
         "Use light theme",
         "Set the appearance to light.",
       ),
-      command(
-        "theme.useDark",
-        "Use dark theme",
-        "Set the appearance to dark.",
-      ),
+      command("theme.useDark", "Use dark theme", "Set the appearance to dark."),
       command(
         "theme.useSystem",
         "Use system theme",

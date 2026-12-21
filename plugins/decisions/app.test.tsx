@@ -157,3 +157,52 @@ describe("decision card", () => {
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("decision trace in the timeline", () => {
+  function renderTrace(tracePayload: unknown) {
+    const [registration] = app.timelineRenderers;
+    if (registration === undefined) throw new Error("no timeline renderer");
+    expect(registration.kind).toBe("bb--decisions/decisions");
+    return renderSlot(registration, {
+      row: {
+        id: "row_test",
+        threadId: "thr_test",
+        turnId: null,
+        kind: registration.kind,
+        toolName: null,
+        callId: null,
+        status: "completed",
+        startedAt: 0,
+        completedAt: null,
+      },
+      payload: tracePayload as never,
+      presentation: null,
+      thread: { id: "thr_test", providerId: null },
+      Original: () => <p>original body</p>,
+    });
+  }
+
+  it("shows each question, its context, all options, and the pick", () => {
+    const slot = renderTrace({
+      request: payload,
+      response: { answers: [{ option: 1 }, { text: "Both, S3 first" }] },
+    });
+
+    expect(slot.getByText("Which database should we use?")).toBeTruthy();
+    expect(slot.getByText("We need one store.")).toBeTruthy();
+    const picked = [...slot.container.querySelectorAll("[aria-current]")].map(
+      (item) => item.textContent,
+    );
+    expect(picked).toEqual([
+      "Picked: SQLiteEmbed a file per host.Recommended",
+      "Picked: Your answer: Both, S3 first",
+    ]);
+    expect(slot.getByText("Postgres")).toBeTruthy();
+    expect(slot.getByText("Local disk")).toBeTruthy();
+  });
+
+  it("falls back to the default body when the payload is not a trace", () => {
+    const slot = renderTrace(null);
+    expect(slot.getByText("original body")).toBeTruthy();
+  });
+});

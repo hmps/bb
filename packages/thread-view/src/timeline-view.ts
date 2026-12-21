@@ -754,6 +754,7 @@ function isSummarizableActivity(
     row.workKind !== "approval" &&
     row.workKind !== "question" &&
     row.workKind !== "workflow" &&
+    (row.workKind !== "form" || row.lifecycle === "pending") &&
     (row.workKind !== "command" || parseSentThreadMessage(row) === null)
   );
 }

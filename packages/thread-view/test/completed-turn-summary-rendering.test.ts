@@ -703,7 +703,8 @@ describe("completed turn summary rendering", () => {
       label: "built-in user question",
       interactionEvent: (event: TimelineEventFactory) =>
         event.userQuestionLifecycle(),
-      expectedWorkKind: "question" as const,
+      expectedStandalone: [] as string[],
+      expectedSummaryTail: ["work:question"],
     },
     {
       label: "plugin question form",
@@ -713,11 +714,12 @@ describe("completed turn summary rendering", () => {
           rendererId: "better-ask-question",
           title: "Which split?",
         }),
-      expectedWorkKind: "form" as const,
+      expectedStandalone: ["work:form"],
+      expectedSummaryTail: [] as string[],
     },
   ])(
     "keeps the assistant message before a $label visible when a finished turn collapses",
-    ({ interactionEvent, expectedWorkKind }) => {
+    ({ interactionEvent, expectedStandalone, expectedSummaryTail }) => {
       const event = createTimelineEventFactory({ threadId: "thread-1" });
       const request = event.clientTurnRequested({
         target: { kind: "new-turn" },
@@ -752,6 +754,7 @@ describe("completed turn summary rendering", () => {
         expect.stringMatching(/^turn:/),
         "conversation:assistant",
         expect.stringMatching(/^turn:/),
+        ...expectedStandalone,
         "conversation:assistant",
       ]);
       expect(
@@ -768,7 +771,7 @@ describe("completed turn summary rendering", () => {
       ]);
       expect(turns[1]?.children?.map(rowSignature)).toEqual([
         "system:operation",
-        `work:${expectedWorkKind}`,
+        ...expectedSummaryTail,
       ]);
     },
   );

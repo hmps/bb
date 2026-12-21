@@ -7,6 +7,7 @@ import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PluginTimelineRendererProps } from "@get-bb/plugin-sdk";
+import type { TimelineFormWorkRow } from "@bb/server-contract";
 import {
   ECHO_RECEIPT_PRESENTATION,
   extensionRow,
@@ -154,6 +155,65 @@ describe("plugin timeline renderers", () => {
       { providerId: "codex", pluginId: "provider-codex" },
     );
     expect(screen.queryByTestId("tool-renderer")).toBeNull();
+  });
+
+  it("hands a settled form to its plugin renderer only when the form left a payload", () => {
+    function TraceRenderer({ payload }: PluginTimelineRendererProps) {
+      return <div data-testid="trace-renderer">{JSON.stringify(payload)}</div>;
+    }
+    setPluginSlotRegistrations(
+      "bb--decisions",
+      registrationSet({
+        timelineRenderers: [
+          { kind: "bb--decisions/decisions", component: TraceRenderer },
+        ],
+      }),
+    );
+    const form = (
+      id: string,
+      title: string,
+      payload: TimelineFormWorkRow["payload"],
+    ): TimelineFormWorkRow => ({
+      id,
+      threadId: "thr_main",
+      turnId: null,
+      sourceSeqStart: 1,
+      sourceSeqEnd: 1,
+      startedAt: 1,
+      createdAt: 1,
+      kind: "work",
+      workKind: "form",
+      status: "completed",
+      interactionId: `pint_${id}`,
+      pluginId: "bb--decisions",
+      rendererId: "decisions",
+      title,
+      lifecycle: "submitted",
+      statusReason: null,
+      presentation: {
+        label: { pending: "Waiting for decisions", completed: title },
+        icon: { glyph: "ListTodo" },
+      },
+      payload,
+    });
+    renderRows(
+      <ThreadTimelineRows
+        threadId="thr_main"
+        threadRuntimeDisplayStatus="idle"
+        timelineRows={[
+          form("answered", "Decided: Pick a store → SQLite", { pick: 1 }),
+          form("dismissed", "Not decided: Pick a store", null),
+        ]}
+        initialExpanded={new Set(["answered", "dismissed"])}
+      />,
+    );
+    expect(
+      screen.getAllByTestId("trace-renderer").map((node) => node.textContent),
+    ).toEqual(['{"pick":1}']);
+    expect(screen.getByText("Not decided: Pick a store")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Not decided: Pick a store/ }),
+    ).toBeNull();
   });
 
   it("contains a crashing renderer to its row and shows the declarative base instead", () => {
