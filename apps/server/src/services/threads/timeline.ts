@@ -2579,9 +2579,32 @@ function projectTimelineTurnSummaryDetails(
       `Timeline turn summary details range ${readRange.sequenceStart}-${readRange.sequenceEnd} cannot resolve turn/started for ${options.turnId}`,
     );
   }
+  const laterInteractionRows = listStoredThreadInteractionLifecycleRows(db, {
+    threadId: thread.id,
+    interactionIds: [
+      ...new Set(
+        eventRows.flatMap((row) => {
+          if (
+            row.turnId !== null ||
+            row.type !== "system/interaction/lifecycle"
+          ) {
+            return [];
+          }
+          const { event } = toThreadEventWithMeta(row);
+          return event.type === "system/interaction/lifecycle"
+            ? [event.interaction.id]
+            : [];
+        }),
+      ),
+    ],
+    sequenceStart: readRange.sequenceStart,
+    beforeSequence: snapshot.maxSeq + 1,
+    maxInlineOutputChars: detailsInlineOutputLimit,
+  });
   const turnContextRows = mergeStoredEventRowsById([
     ...requestedTurnStartedRows,
     ...eventRows,
+    ...laterInteractionRows,
   ]);
   const turnLifecycleRows = listStoredEventRows(db, {
     threadId: thread.id,
