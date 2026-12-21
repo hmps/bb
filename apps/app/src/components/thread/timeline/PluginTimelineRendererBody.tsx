@@ -37,6 +37,9 @@ export function usePluginTimelineRenderer(
     if (row === null || slots.length === 0 || !isPluginRenderableWorkRow(row)) {
       return null;
     }
+    if (row.workKind === "form" && row.payload === null) {
+      return null;
+    }
     return resolveTimelineRenderer(
       slots,
       row.workKind === "extension"
