@@ -811,7 +811,7 @@ export function createStorage(
     homeDirectory: string,
     environments: Environment[],
     projects: Project[],
-  ): Promise<Scan["developerStorage"]> {
+  ): Promise<Scan["developerStorage"] | "unknown"> {
     const developerRoot = `${homeDirectory.replace(/[\\/]$/, "")}/.bb-dev`;
     const result = await worker.measure(
       {
@@ -825,6 +825,7 @@ export function createStorage(
     const developer = result.targets.find(
       (target) => target.path === developerRoot,
     );
+    if (developer?.outcome === "unknown") return "unknown";
     if (developer?.outcome !== "measured") return null;
     const developerEntries = (developer.children ?? []).filter(
       (entry) => !entry.name.startsWith(".bb-trash-"),
@@ -1008,21 +1009,29 @@ export function createStorage(
         let unmeasuredCount = 0;
         const isUnknown = (path: string) =>
           measured.get(path)?.outcome === "unknown";
-        const developerStorage = await measureDeveloperStorage(
+        const measuredDeveloper = await measureDeveloperStorage(
           hostId,
           homeDirectory,
           allEnvironments,
           projects,
         );
+        if (measuredDeveloper === "unknown") unmeasuredCount++;
+        const developerStorage =
+          measuredDeveloper === "unknown"
+            ? (previous?.developerStorage ?? null)
+            : measuredDeveloper;
         scans.delete(hostId);
         const scan: Scan = {
           scannedAt: Date.now(),
           developerStorage,
           disk,
-          largeFiles: [...largeFiles].map(([name, total]) => ({
-            name,
-            ...total,
-          })),
+          largeFiles:
+            root?.outcome === "unknown"
+              ? (previous?.largeFiles ?? [])
+              : [...largeFiles].map(([name, total]) => ({
+                  name,
+                  ...total,
+                })),
           entries:
             root?.outcome === "measured"
               ? (root.children ?? []).filter((entry) =>
@@ -1520,7 +1529,7 @@ export function createStorage(
         readEnvironments(hostId),
         ctx.projects.list({ signal: ctx.signal }),
       ]);
-      const developerStorage = await measureDeveloperStorage(
+      const measuredDeveloper = await measureDeveloperStorage(
         hostId,
         homeDirectory,
         environments,
@@ -1528,6 +1537,10 @@ export function createStorage(
       );
       const cached = read(hostId);
       if (cached === null) return;
+      const developerStorage =
+        measuredDeveloper === "unknown"
+          ? cached.developerStorage
+          : measuredDeveloper;
       store(hostId, { ...cached, developerStorage });
       changed();
       if (

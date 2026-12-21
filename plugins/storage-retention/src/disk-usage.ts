@@ -607,6 +607,22 @@ async function walkLoop(
   }
 }
 
+async function withinLimit<T>(limit: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new DuLimitError()),
+      Math.max(0, limit - Date.now()),
+    );
+  });
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function startWalk(measurement: Measurement): Walk {
   return {
     measurement,
@@ -627,9 +643,9 @@ async function walkEntryTotal(
   const walk = startWalk(measurement);
   const bucket: SizeBucket = { sizeBytes: countedBytes(walk, stats) };
   if (stats.isDirectory()) {
-    for (const child of await readDirectoryEntries(
-      measurement.signal,
-      entryPath,
+    for (const child of await withinLimit(
+      walk.limit,
+      readDirectoryEntries(measurement.signal, entryPath),
     )) {
       walk.pending.push({ path: path.join(entryPath, child.name), bucket });
     }
@@ -645,7 +661,10 @@ async function measureDirectoryWithWalker(
   targetStats: Stats,
 ): Promise<MeasuredTarget> {
   const walk = startWalk(measurement);
-  const entries = await readDirectoryEntries(measurement.signal, targetPath);
+  const entries = await withinLimit(
+    walk.limit,
+    readDirectoryEntries(measurement.signal, targetPath),
+  );
   const own: SizeBucket = { sizeBytes: countedBytes(walk, targetStats) };
   const children = entries.map((entry) => ({
     name: entry.name,
@@ -675,19 +694,22 @@ async function measureDirectoryWithWalker(
       (total, child) => total + child.sizeBytes,
       own.sizeBytes,
     ),
-    children: await mapWithConcurrency(
-      children,
-      measurement.walkerConcurrency,
-      measurement.signal,
-      async ({ directory, ...child }) => ({
-        ...child,
-        empty:
-          directory &&
-          (await isEmptyDirectory(
-            measurement.signal,
-            path.join(targetPath, child.name),
-          )),
-      }),
+    children: await withinLimit(
+      walk.limit,
+      mapWithConcurrency(
+        children,
+        measurement.walkerConcurrency,
+        measurement.signal,
+        async ({ directory, ...child }) => ({
+          ...child,
+          empty:
+            directory &&
+            (await isEmptyDirectory(
+              measurement.signal,
+              path.join(targetPath, child.name),
+            )),
+        }),
+      ),
     ),
   };
 }
