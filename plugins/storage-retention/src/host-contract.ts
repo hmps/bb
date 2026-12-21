@@ -34,6 +34,7 @@ export const measuredTargetSchema = z.discriminatedUnion("outcome", [
       .nullable(),
   }),
   z.object({ outcome: z.literal("missing"), path: z.string() }),
+  z.object({ outcome: z.literal("unknown"), path: z.string() }),
 ]);
 export type MeasuredTarget = z.infer<typeof measuredTargetSchema>;
 export const diskUsageOutputSchema = z.object({

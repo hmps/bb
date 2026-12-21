@@ -801,6 +801,9 @@ export function createStorage(
       ]),
     ];
   }
+  function isForeignEvidencePath(worktreePath: string) {
+    return /(^|[\\/])\.bb-deploy-evidence([\\/]|$)/.test(worktreePath);
+  }
   async function measureDeveloperStorage(
     hostId: string,
     homeDirectory: string,
@@ -889,7 +892,11 @@ export function createStorage(
       );
       for (const repository of result.repositories)
         for (const worktree of repository.worktrees) {
-          if (ownedByBb(owned, worktree.path) || found.has(worktree.path))
+          if (
+            ownedByBb(owned, worktree.path) ||
+            found.has(worktree.path) ||
+            isForeignEvidencePath(worktree.path)
+          )
             continue;
           found.set(worktree.path, {
             projectId: projectByRepository.get(repository.repositoryPath)!,
@@ -966,9 +973,12 @@ export function createStorage(
             perChild: false,
           })),
         ];
-        for (let offset = 0; offset < worktreeTargets.length; offset += 500)
+        const measurableTargets = worktreeTargets.filter(
+          (target) => !isForeignEvidencePath(target.path),
+        );
+        for (let offset = 0; offset < measurableTargets.length; offset += 500)
           batches.push({
-            targets: worktreeTargets.slice(offset, offset + 500),
+            targets: measurableTargets.slice(offset, offset + 500),
             largeFileMinBytes: null,
           });
         for (const batch of batches) {
@@ -1615,7 +1625,7 @@ export function createStorage(
       forget(hostId, { entries: new Set([threadId]) });
       if (archivedAt !== null)
         ctx.logger.info(
-          `Cleared archived storage for thread ${threadId} (archived_at ${new Date(archivedAt).toISOString()}): removed ${removedBytes} bytes`,
+          `Cleared archived storage for thread ${threadId} (archived_at ${new Date(archivedAt).toISOString()}): removed ${removedBytes ?? "an unknown number of"} bytes`,
         );
       return { ok: true as const };
     } finally {
@@ -1637,6 +1647,7 @@ export function createStorage(
       { hostId, timeoutMs: 30 * 60_000, signal: ctx.signal },
     );
     const measured = result.targets.find((target) => target.path === directory);
+    if (measured?.outcome === "unknown") return null;
     return measured?.outcome === "measured" ? measured.sizeBytes : 0;
   }
   let cleaningArchives = false;

@@ -1,5 +1,5 @@
 import { experimental_spawnHostProcess as spawn } from "@get-bb/plugin-sdk/process";
-import type { Dirent, Stats } from "node:fs";
+import { existsSync, type Dirent, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +17,9 @@ export interface DiskUsageOptions {
   duConcurrency: number;
   duBatchMaxEntries: number;
   walkerConcurrency: number;
+  duTimeoutMs?: number;
+  budgetMs?: number;
+  duPrefix?: string[];
 }
 
 const DEFAULT_DISK_USAGE_OPTIONS: DiskUsageOptions = {
@@ -26,8 +29,10 @@ const DEFAULT_DISK_USAGE_OPTIONS: DiskUsageOptions = {
   walkerConcurrency: 8,
 };
 
+const DEFAULT_DU_TIMEOUT_MS = 5 * 60_000;
+const DEFAULT_BUDGET_MS = 10 * 60_000;
 const DU_BATCH_MAX_ARG_BYTES = 64 * 1024;
-const DU_NICENESS = 10;
+const DU_NICENESS = 19;
 const DU_STDERR_TAIL_CHARS = 2_000;
 const DU_LINE_PATTERN = /^(\d+)\t(.*)$/;
 const SKIPPABLE_ENTRY_ERROR_CODES = ["ENOENT", "ENOTDIR", "EACCES", "EPERM"];
@@ -38,6 +43,7 @@ interface ScanSlots {
 }
 
 const duSlots: ScanSlots = { available: 1, waiting: new Set() };
+const runSlots: ScanSlots = { available: 1, waiting: new Set() };
 const filesystemSlots: ScanSlots = { available: 8, waiting: new Set() };
 
 async function withScanSlot<T>(
@@ -84,6 +90,9 @@ interface Measurement {
   duConcurrency: number;
   duBatchMaxEntries: number;
   walkerConcurrency: number;
+  duTimeoutMs: number;
+  duPrefix: string[];
+  deadline: number;
 }
 
 interface SizeBucket {
@@ -120,6 +129,21 @@ interface Walk {
 }
 
 class DuUnavailableError extends Error {}
+class DuLimitError extends Error {}
+
+function findOnPath(name: string): boolean {
+  return (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .some((dir) => dir !== "" && existsSync(path.join(dir, name)));
+}
+
+function defaultDuPrefix(): string[] {
+  if (process.platform === "linux" && findOnPath("ionice"))
+    return ["ionice", "-c", "3"];
+  if (process.platform === "darwin" && findOnPath("taskpolicy"))
+    return ["taskpolicy", "-b"];
+  return [];
+}
 
 function isSkippableEntryError(error: unknown): boolean {
   return SKIPPABLE_ENTRY_ERROR_CODES.some((code) =>
@@ -225,9 +249,26 @@ function spawnDu(
 ): Promise<DuRun> {
   return new Promise((resolve, reject) => {
     measurement.signal.throwIfAborted();
-    const child = spawn(duCommand, args, {
+    const remaining = measurement.deadline - Date.now();
+    if (remaining <= 0) {
+      reject(new DuLimitError());
+      return;
+    }
+    const [command = duCommand, ...commandArgs] =
+      measurement.duPrefix.length > 0 && duCommand === "du"
+        ? [...measurement.duPrefix, duCommand, ...args]
+        : [duCommand, ...args];
+    const child = spawn(command, commandArgs, {
       stdio: ["ignore", "pipe", "pipe"],
     });
+    let limited = false;
+    const limitTimer = setTimeout(
+      () => {
+        limited = true;
+        child.kill("SIGKILL");
+      },
+      Math.min(measurement.duTimeoutMs, remaining),
+    );
     let partial = "";
     let stderr = "";
     const emit = (text: string) => {
@@ -251,13 +292,19 @@ function spawnDu(
       stderr = (stderr + chunk.toString("utf8")).slice(-DU_STDERR_TAIL_CHARS);
     });
     child.once("error", (error) => {
+      clearTimeout(limitTimer);
       measurement.signal.removeEventListener("abort", kill);
       reject(
         isFsErrorWithCode(error, "ENOENT") ? new DuUnavailableError() : error,
       );
     });
     child.once("close", (exitCode) => {
+      clearTimeout(limitTimer);
       measurement.signal.removeEventListener("abort", kill);
+      if (limited) {
+        reject(new DuLimitError());
+        return;
+      }
       if (partial !== "") emit(partial);
       resolve({ exitCode, stderr: stderr.trim() });
     });
@@ -642,6 +689,8 @@ async function measureTarget(
         stats,
       );
     } catch (error) {
+      if (error instanceof DuLimitError)
+        return { outcome: "unknown", path: target.path };
       if (!(error instanceof DuUnavailableError)) throw error;
       measurement.duCommand = null;
     }
@@ -659,34 +708,20 @@ export async function measureDiskUsage(
       throw new DiskUsageError("invalid_path", "Path must be absolute");
     }
   }
-
   const controller = new AbortController();
-  const settings = { ...DEFAULT_DISK_USAGE_OPTIONS, ...options };
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
   }, command.timeoutMs);
-  const measurement: Measurement = {
-    signal:
-      signal === undefined
-        ? controller.signal
-        : AbortSignal.any([controller.signal, signal]),
-    largeFileMinBytes: command.largeFileMinBytes,
-    largeFiles: [],
-    duCommand: settings.duCommand,
-    duConcurrency: settings.duConcurrency,
-    duBatchMaxEntries: settings.duBatchMaxEntries,
-    walkerConcurrency: settings.walkerConcurrency,
-  };
+  const combined =
+    signal === undefined
+      ? controller.signal
+      : AbortSignal.any([controller.signal, signal]);
   try {
-    const targets = await mapWithConcurrency(
-      command.targets,
-      settings.duConcurrency,
-      measurement.signal,
-      (target) => measureTarget(measurement, target),
+    return await withScanSlot(runSlots, combined, () =>
+      measureDiskUsageNow(command, options, combined),
     );
-    return { targets, largeFiles: measurement.largeFiles };
   } catch (error) {
     if (timedOut) {
       throw new DiskUsageError(
@@ -699,4 +734,38 @@ export async function measureDiskUsage(
     clearTimeout(timer);
     controller.abort();
   }
+}
+
+async function measureDiskUsageNow(
+  command: DiskUsageInput,
+  options: Partial<DiskUsageOptions>,
+  signal: AbortSignal,
+): Promise<DiskUsageOutput> {
+  const settings = { ...DEFAULT_DISK_USAGE_OPTIONS, ...options };
+  const budgetMs = Math.min(
+    settings.budgetMs ?? DEFAULT_BUDGET_MS,
+    command.timeoutMs,
+  );
+  const measurement: Measurement = {
+    signal,
+    largeFileMinBytes: command.largeFileMinBytes,
+    largeFiles: [],
+    duCommand: settings.duCommand,
+    duConcurrency: settings.duConcurrency,
+    duBatchMaxEntries: settings.duBatchMaxEntries,
+    walkerConcurrency: settings.walkerConcurrency,
+    duTimeoutMs: settings.duTimeoutMs ?? DEFAULT_DU_TIMEOUT_MS,
+    duPrefix: settings.duPrefix ?? defaultDuPrefix(),
+    deadline: Date.now() + budgetMs,
+  };
+  const targets: MeasuredTarget[] = [];
+  for (const target of command.targets) {
+    signal.throwIfAborted();
+    targets.push(
+      Date.now() >= measurement.deadline
+        ? { outcome: "unknown", path: target.path }
+        : await measureTarget(measurement, target),
+    );
+  }
+  return { targets, largeFiles: measurement.largeFiles };
 }
