@@ -880,7 +880,13 @@ describe("settled plugin forms", () => {
       title: "Pick a storage plan",
       lifecycle,
       statusReason: null,
-      presentation: null,
+      presentation: {
+        label: {
+          pending: "Waiting for decisions",
+          completed: "Pick a storage plan",
+        },
+        icon: { glyph: "ListTodo" },
+      },
       payload: null,
     };
   }
