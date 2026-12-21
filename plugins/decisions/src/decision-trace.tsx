@@ -18,7 +18,7 @@ export function DecisionTraceBody({
         const answer = response.answers[index];
         return answer === undefined ? null : (
           <DecisionTraceEntry
-            key={decision.question}
+            key={`${index}:${decision.question}`}
             decision={decision}
             answer={answer}
             number={request.decisions.length > 1 ? index + 1 : null}
@@ -68,11 +68,12 @@ function DecisionTraceEntry({
                   <Icon
                     name="Check"
                     className="size-3.5 text-timeline-accent"
-                    aria-label="Picked"
+                    aria-hidden
                   />
                 ) : null}
               </span>
               <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
+                {isPicked ? <span className="sr-only">Picked: </span> : null}
                 <span
                   className={
                     isPicked ? "text-foreground" : "text-muted-foreground"
@@ -101,10 +102,11 @@ function DecisionTraceEntry({
               <Icon
                 name="Check"
                 className="size-3.5 text-timeline-accent"
-                aria-label="Picked"
+                aria-hidden
               />
             </span>
             <span className="min-w-0 flex-1 whitespace-pre-wrap text-foreground">
+              <span className="sr-only">Picked: </span>
               <span className="text-muted-foreground">Your answer: </span>
               {answer.text}
             </span>

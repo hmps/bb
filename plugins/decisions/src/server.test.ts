@@ -57,8 +57,8 @@ async function resultText(
   return part.text;
 }
 
-async function openCard(host: FakePluginHost) {
-  const call = host.harness.callAgentTool(TOOL_NAME, input, {
+async function openCard(host: FakePluginHost, toolInput: object = input) {
+  const call = host.harness.callAgentTool(TOOL_NAME, toolInput, {
     threadId: THREAD_ID,
   });
   await vi.waitFor(() =>
@@ -179,6 +179,51 @@ describe("request_decisions", () => {
     });
     host.harness.cancelInteraction(pending.id);
     await call;
+  });
+
+  it("keeps the closed label within the host limit for the longest headline", async () => {
+    const host = createHost();
+    const { call, pending } = await openCard(host, {
+      ...input,
+      headline: "h".repeat(100),
+    });
+    const completed = pending.presentation?.label?.completed ?? "";
+    expect(completed.length).toBeLessThanOrEqual(80);
+    expect(completed).toMatch(/^Not decided: h+…$/u);
+    host.harness.cancelInteraction(pending.id);
+    await call;
+  });
+
+  it("leaves out a trace too large for the host and keeps the title", async () => {
+    const host = createHost();
+    const decision = {
+      question: "Which region?",
+      context: "地".repeat(3300),
+      options: [
+        { label: "North", does: "Use the north region." },
+        { label: "South", does: "Use the south region." },
+      ],
+      links: [{ label: "Docs", href: "https://example.com/regions" }],
+    };
+    const { call, pending } = await openCard(host, {
+      headline: "Pick regions",
+      decisions: Array.from({ length: 6 }, () => decision),
+    });
+    const value = {
+      answers: Array.from({ length: 6 }, () => ({
+        text: "North ".repeat(300),
+      })),
+    };
+
+    const description = await pending.describeSubmission?.(value);
+    host.harness.cancelInteraction(pending.id);
+    await call;
+
+    expect(description?.title).toMatch(
+      /^Decided: Which region\? → North .*… \(\+5 more\)$/u,
+    );
+    expect(description?.detail).toMatch(/^- Decision 1/u);
+    expect(description?.payload).toBeUndefined();
   });
 
   it("tells the agent to continue when the user dismisses the card", async () => {

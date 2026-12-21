@@ -10,6 +10,8 @@ import {
 const MAX_TITLE_LENGTH = 160;
 const MAX_DETAIL_LENGTH = 280;
 const MAX_TITLE_ANSWER_LENGTH = 60;
+const MAX_LABEL_LENGTH = 80;
+const MAX_PAYLOAD_BYTES = 64 * 1024;
 
 export const decisionTraceSchema = z.strictObject({
   request: interactionPayloadSchema,
@@ -19,7 +21,10 @@ export type DecisionTrace = z.infer<typeof decisionTraceSchema>;
 
 function clamp(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`;
+  if (flat.length <= max) return flat;
+  let cut = flat.slice(0, max - 1);
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  return `${cut.trimEnd()}…`;
 }
 
 function clampLines(lines: readonly string[], max: number): string {
@@ -73,18 +78,30 @@ function traceDetail(
 }
 
 export function closedLabel(payload: InteractionPayload): string {
-  return clamp(`Not decided: ${payload.headline}`, MAX_TITLE_LENGTH);
+  return clamp(`Not decided: ${payload.headline}`, MAX_LABEL_LENGTH);
 }
 
 export function describeAnswer(payload: InteractionPayload, value: unknown) {
   const parsed = interactionResponseSchema.safeParse(value);
   if (!parsed.success) return {};
   try {
-    const trace: DecisionTrace = { request: payload, response: parsed.data };
+    const trace: DecisionTrace = {
+      request: {
+        ...payload,
+        decisions: payload.decisions.map((decision) => ({
+          ...decision,
+          links: [],
+        })),
+      },
+      response: parsed.data,
+    };
+    const fits =
+      new TextEncoder().encode(JSON.stringify(trace)).length <=
+      MAX_PAYLOAD_BYTES;
     return {
       title: traceTitle(payload, parsed.data),
       detail: traceDetail(payload, parsed.data),
-      payload: trace,
+      ...(fits ? { payload: trace } : {}),
     };
   } catch {
     return {};

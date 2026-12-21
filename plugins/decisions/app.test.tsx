@@ -194,8 +194,8 @@ describe("decision trace in the timeline", () => {
       (item) => item.textContent,
     );
     expect(picked).toEqual([
-      "SQLiteEmbed a file per host.Recommended",
-      "Your answer: Both, S3 first",
+      "Picked: SQLiteEmbed a file per host.Recommended",
+      "Picked: Your answer: Both, S3 first",
     ]);
     expect(slot.getByText("Postgres")).toBeTruthy();
     expect(slot.getByText("Local disk")).toBeTruthy();
