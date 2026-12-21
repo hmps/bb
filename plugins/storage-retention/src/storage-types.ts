@@ -92,6 +92,9 @@ export const developerStorageSchema = developerStorageScanSchema.extend({
 export const hostStorageReportSchema = z.object({
   hostId: z.string(),
   scannedAt: z.number(),
+  // True when a scan could not measure some sizes in time. Totals may be
+  // stale or too low.
+  incomplete: z.boolean().default(false),
   disk: z
     .object({ totalBytes: byteCountSchema, freeBytes: byteCountSchema })
     .nullable(),

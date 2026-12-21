@@ -45,6 +45,7 @@ async function fixture(subPath = "host_test") {
       externalWorktreeRemovals: [],
       report: {
         hostId: "host_test",
+        incomplete: false,
         scannedAt: Date.now(),
         disk: null,
         activeThreadBytes: 0,

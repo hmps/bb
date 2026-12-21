@@ -612,10 +612,7 @@ function startWalk(measurement: Measurement): Walk {
   return {
     measurement,
     signal: measurement.signal,
-    limit: Math.min(
-      measurement.deadline,
-      Date.now() + measurement.duTimeoutMs,
-    ),
+    limit: Math.min(measurement.deadline, Date.now() + measurement.duTimeoutMs),
     stopped: false,
     pending: [],
     multiplyLinkedInodes: new Set(),

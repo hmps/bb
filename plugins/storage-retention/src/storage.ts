@@ -77,6 +77,9 @@ const cachedScanSchema = z.object({
     }),
   ),
   externalWorktrees: z.array(externalWorktreeScanSchema).default([]),
+  // Targets whose size the scan could not measure within its time limit.
+  // Their sizes come from the previous scan, or are missing.
+  unmeasuredCount: z.number().int().nonnegative().default(0),
 });
 type Scan = z.infer<typeof cachedScanSchema>;
 type Removal = {
@@ -666,6 +669,7 @@ export function createStorage(
     return {
       hostId,
       scannedAt: scan.scannedAt,
+      incomplete: scan.unmeasuredCount > 0,
       disk: scan.disk,
       activeThreadBytes: sum(
         owned.filter((entry) => entry.thread.archivedAt === null),
@@ -1002,6 +1006,10 @@ export function createStorage(
           }
         }
         const root = measured.get(rootPath);
+        const previous = read(hostId);
+        let unmeasuredCount = 0;
+        const isUnknown = (path: string) =>
+          measured.get(path)?.outcome === "unknown";
         const developerStorage = await measureDeveloperStorage(
           hostId,
           homeDirectory,
@@ -1022,8 +1030,19 @@ export function createStorage(
               ? (root.children ?? []).filter((entry) =>
                   isStorageEntry(entry.name),
                 )
-              : [],
+              : (previous?.entries ?? []),
           worktrees: environments.flatMap((env) => {
+            const paths =
+              env.path === null
+                ? []
+                : [env.path, ...env.additionalPaths.map((a) => a.path)];
+            if (paths.some(isUnknown)) {
+              unmeasuredCount++;
+              const old = previous?.worktrees.find(
+                (entry) => entry.environmentId === env.id,
+              );
+              return old === undefined ? [] : [old];
+            }
             const entry =
               env.path === null ? undefined : measured.get(env.path);
             if (entry?.outcome !== "measured") return [];
@@ -1046,11 +1065,23 @@ export function createStorage(
           }),
           externalWorktrees: externals.flatMap((worktree) => {
             const entry = measured.get(worktree.path);
+            if (entry?.outcome === "unknown") {
+              unmeasuredCount++;
+              const old = previous?.externalWorktrees.find(
+                (candidate) => candidate.path === worktree.path,
+              );
+              return old === undefined
+                ? []
+                : [{ ...worktree, sizeBytes: old.sizeBytes }];
+            }
             return entry?.outcome === "measured"
               ? [{ ...worktree, sizeBytes: entry.sizeBytes }]
               : [];
           }),
+          unmeasuredCount: 0,
         };
+        if (root?.outcome === "unknown") unmeasuredCount++;
+        scan.unmeasuredCount = unmeasuredCount;
         store(hostId, withoutRemoved(scan, removal));
         completed = true;
         void backfillArchivedStorage();
