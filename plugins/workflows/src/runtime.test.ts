@@ -153,6 +153,96 @@ describe("workflow QuickJS runtime", () => {
     ).rejects.toThrow();
   });
 
+  it("does not count a server stall against the synchronous limit", async () => {
+    const log = vi.fn();
+    const result = await executeWorkflowScript({
+      args: null,
+      body: `return await pipeline([0, 1, 2, 3], async (value) => {
+        if (value === 2) phase("stall");
+        for (let i = 0; i < 60000; i++) {}
+        return "ok";
+      });`,
+      capabilities: {
+        agent: async () => null,
+        log,
+        phase: () => {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 750);
+        },
+      },
+      limits: { synchronousDeadlineMs: 250 },
+    });
+
+    expect(result).toEqual(["ok", "ok", "ok", "ok"]);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("stops and logs an endless loop inside a pipeline stage", async () => {
+    const log = vi.fn();
+    const result = await executeWorkflowScript({
+      args: null,
+      body: "return await pipeline([0], async () => { while (true) {} });",
+      capabilities: { agent: async () => null, log, phase: vi.fn() },
+      limits: { synchronousDeadlineMs: 25 },
+    });
+
+    expect(result).toEqual([null]);
+    expect(log.mock.calls).toEqual([
+      ["pipeline items[0] stages[0] failed: interrupted"],
+    ]);
+  });
+
+  it("logs each error that pipeline and parallel turn into null", async () => {
+    const log = vi.fn();
+    const result = await executeWorkflowScript({
+      args: null,
+      body: `
+        const piped = await pipeline(["a", "b"],
+          (value) => value,
+          (value) => { if (value === "b") throw new Error("boom"); return value; },
+        );
+        const joined = await parallel([
+          () => 1,
+          () => agent("fails"),
+          () => { throw Object.create(null); },
+        ]);
+        return { piped, joined };
+      `,
+      capabilities: {
+        agent: async () => {
+          throw new Error("agent failed");
+        },
+        log,
+        phase: vi.fn(),
+      },
+    });
+
+    expect(result).toEqual({ piped: ["a", null], joined: [1, null, null] });
+    expect(log.mock.calls.map(([line]) => line).sort()).toEqual([
+      "parallel thunks[1] failed: agent failed",
+      "parallel thunks[2] failed: unprintable error",
+      "pipeline items[1] stages[1] failed: boom",
+    ]);
+  });
+
+  it("does not log failures caused by cancellation", async () => {
+    const log = vi.fn();
+    const controller = new AbortController();
+    await executeWorkflowScript({
+      args: null,
+      body: 'return await pipeline([0, 1], () => agent("slow"));',
+      capabilities: {
+        agent: () => {
+          controller.abort();
+          return new Promise(() => {});
+        },
+        log,
+        phase: vi.fn(),
+      },
+      signal: controller.signal,
+    });
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it("cancels and safely tears down un-awaited host calls", async () => {
     let settle: ((value: { late: boolean }) => void) | undefined;
     const result = await executeWorkflowScript({
