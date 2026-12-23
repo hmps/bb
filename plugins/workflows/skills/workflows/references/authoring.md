@@ -57,14 +57,18 @@ and per-agent result schemas; rejection errors identify the unsafe schema path.
   slowest single-item chain, not sum-of-slowest-per-stage. Every stage callback
   receives `(prevResult, originalItem, index)` — use `originalItem`/`index` in
   later stages to label work without threading context through stage 1's return
-  value. A stage that throws drops that item to `null` and skips its remaining
-  stages.
+  value. A stage that throws drops that item to `null`, skips its remaining
+  stages, and logs
+  `pipeline items[<index>] stages[<index>] failed: <error message>`.
 - `parallel(thunks: Array<() => Promise<any>>)`: run tasks concurrently. This is
   a BARRIER: it awaits all thunks before returning. A thunk that throws (or
-  whose agent errors after provider retries are exhausted) resolves to `null`.
+  whose agent errors after provider retries are exhausted) resolves to `null` and
+  logs `parallel thunks[<index>] failed: <error message>`.
   Use ONLY when you genuinely need all results together, and use
   `.filter(Boolean)` before consuming successful results.
-- `log(message: string)`: emit a plugin-scoped progress message.
+- `log(message: string)`: emit a plugin-scoped progress message. Read these
+  lines, and the failure lines above, with `bb plugin logs workflows`; each line
+  starts with the run ID.
 - `phase(title: string)`: start a new phase; subsequent `agent()` calls are
   grouped under this title. An agent-level `phase` overrides only that call and
   does not change the current phase.

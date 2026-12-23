@@ -95,6 +95,11 @@ function errorMessage(value: unknown): string {
   return value instanceof Error ? value.message : String(value);
 }
 
+function threadCpuMs(): number {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1_000;
+}
+
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
 }
@@ -549,7 +554,9 @@ const DSL_SOURCE = `
 (() => {
   const readBudget = globalThis.__bbWorkflowBudget;
   const callWorkflow = globalThis.__bbWorkflow;
+  const logFailure = globalThis.__bbWorkflowLogFailure;
   delete globalThis.__bbWorkflowBudget;
+  delete globalThis.__bbWorkflowLogFailure;
   delete globalThis.__bbWorkflow;
   const maximumCollectionSize = 4096;
   const validateWorkflowReference = (reference) => {
@@ -585,6 +592,13 @@ const DSL_SOURCE = `
       ? callWorkflow(nameOrRef)
       : callWorkflow(nameOrRef, childArgs[0]);
   };
+  const reportFailure = (source, error) => {
+    try {
+      logFailure(source + " failed: " + String(error instanceof Error ? error.message : error));
+    } catch {
+      try { logFailure(source + " failed: unprintable error"); } catch {}
+    }
+  };
   const parallel = async (tasks) => {
     if (!Array.isArray(tasks)) throw new TypeError("parallel thunks must be an array");
     if (tasks.length > maximumCollectionSize) throw new RangeError("parallel cannot exceed 4096 entries");
@@ -592,9 +606,12 @@ const DSL_SOURCE = `
       if (!(index in tasks)) throw new TypeError("parallel thunks cannot be sparse");
       if (typeof tasks[index] !== "function") throw new TypeError("parallel entries must be functions");
     }
-    return Promise.all(tasks.map(async (task) => {
+    return Promise.all(tasks.map(async (task, index) => {
       try { return await task(); }
-      catch { return null; }
+      catch (error) {
+        reportFailure("parallel thunks[" + index + "]", error);
+        return null;
+      }
     }));
   };
   const pipeline = async (items, ...stages) => {
@@ -609,10 +626,13 @@ const DSL_SOURCE = `
     }
     return Promise.all(items.map(async (original, index) => {
       let current = original;
-      for (const stage of stages) {
+      for (const [stageIndex, stage] of stages.entries()) {
         if (current === null) return null;
         try { current = await stage(current, original, index); }
-        catch { return null; }
+        catch (error) {
+          reportFailure("pipeline items[" + index + "] stages[" + stageIndex + "]", error);
+          return null;
+        }
       }
       return current;
     }));
@@ -673,10 +693,10 @@ export async function executeWorkflowScript({
   runtime.setMaxStackSize(limits.maxStackBytes);
   let deadline = Number.POSITIVE_INFINITY;
   const enterVm = () => {
-    deadline = Date.now() + limits.synchronousDeadlineMs;
+    deadline = threadCpuMs() + limits.synchronousDeadlineMs;
   };
   runtime.setInterruptHandler(
-    () => signal?.aborted === true || Date.now() > deadline,
+    () => signal?.aborted === true || threadCpuMs() > deadline,
   );
   const vm = runtime.newContext();
   let agentBridge: { close(reason?: string): void } | undefined;
@@ -710,6 +730,10 @@ export async function executeWorkflowScript({
       signal,
     );
     installHostVoidFunction(vm, "log", (handles) => {
+      capabilities.log(handles[0] ? vm.getString(handles[0]) : "");
+    });
+    installHostVoidFunction(vm, "__bbWorkflowLogFailure", (handles) => {
+      if (isAborted(signal)) return;
       capabilities.log(handles[0] ? vm.getString(handles[0]) : "");
     });
     installHostVoidFunction(vm, "phase", (handles) => {
