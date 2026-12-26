@@ -9,10 +9,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Toaster, toast } from "sonner";
-import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { makeHostResponse } from "@get-bb/plugin-sdk/testing";
+import { loadPluginApp, renderSlot } from "@get-bb/plugin/testing/app";
+import { makeHostResponse } from "@get-bb/plugin/testing";
 import { z } from "zod";
-import { policySchema, retention } from "./src/contract.js";
+import { policySchema, Retention } from "./src/contract.js";
 import { makeSystemConfig } from "../../apps/app/src/test/fixtures/system-config.js";
 import type { State } from "./src/contract.js";
 import type { HostStorageListResponse } from "./src/storage-types.js";
@@ -22,6 +22,8 @@ afterEach(() => {
   toast.dismiss();
   vi.restoreAllMocks();
 });
+
+const WIRE = "svc.bb--storage-retention.";
 
 async function fixture(subPath = "host_test") {
   let state: State = {
@@ -95,12 +97,12 @@ async function fixture(subPath = "host_test") {
   }));
   const configure = vi.fn(async (policy: State["policy"]) => {
     state = { ...state, policy };
-    publish(["stream:state"]);
+    publish([`stream:${WIRE}policy`]);
     return state;
   });
   const remove = vi.fn(
     async (
-      _input: z.infer<typeof retention.methods.removeDevInstances.input>,
+      _input: z.infer<typeof Retention.members.removeDevInstances.input>,
     ) => ({
       running: [] as string[],
       removedCount: 1,
@@ -117,12 +119,12 @@ async function fixture(subPath = "host_test") {
   ) => {
     entryCleanups.set(id, { id, target, status });
     if (network.droppedNotices > 0) network.droppedNotices--;
-    else setTimeout(() => void slot.emitRealtime("changed", null), 0);
+    else setTimeout(() => void slot.emitRealtime(`${WIRE}changed`, null), 0);
   };
   const start = vi.fn(async () => null);
   const removeWorktree = vi.fn(async () => ({ state: "started" as const }));
   const handlers: Record<string, (input: unknown) => unknown> = {
-    state: () => state,
+    policy: () => state,
     coldThreads: () => ({
       threads: [],
       hasMore: false,
@@ -134,7 +136,7 @@ async function fixture(subPath = "host_test") {
     configure: (input) => configure(policySchema.parse(input)),
     hosts: reports,
     startEntryCleanup: (raw) => {
-      const input = retention.methods.startEntryCleanup.input.parse(raw);
+      const input = Retention.members.startEntryCleanup.input.parse(raw);
       const id = JSON.stringify(input);
       if (input.kind !== "development") throw new Error("Unexpected cleanup");
       entryCleanups.set(id, {
@@ -173,8 +175,10 @@ async function fixture(subPath = "host_test") {
     pluginId: "bb--storage-retention",
     remote: {
       signal: owner.signal,
-      async call(id, method, input) {
+      async call(id, wire, input) {
         expect(id).toBe("bb--storage-retention");
+        expect(wire.startsWith(WIRE)).toBe(true);
+        const method = wire.slice(WIRE.length);
         calls.push({ method, input });
         const handler = handlers[method];
         if (!handler) throw Error("Unexpected method " + method);
@@ -211,7 +215,7 @@ async function fixture(subPath = "host_test") {
   );
   return {
     slot: { ...slot, rpcCalls: calls },
-    invalidate: () => publish(["stream:state"]),
+    invalidate: () => publish([`stream:${WIRE}policy`]),
     configure,
     remove,
     start,
@@ -323,7 +327,7 @@ it("keeps policy edits independent of slow reports and drops both leases on unmo
         release = () => resolve({ hosts, entryCleanups: [] });
       }),
   );
-  await slot.emitRealtime("changed", null);
+  await slot.emitRealtime(`${WIRE}changed`, null);
   await waitFor(() => expect(reports).toHaveBeenCalledTimes(2));
   fireEvent.click(toggle);
   await waitFor(() => expect(configure).toHaveBeenCalledOnce());
@@ -331,7 +335,7 @@ it("keeps policy edits independent of slow reports and drops both leases on unmo
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   await waitFor(() =>
     expect(
-      slot.rpcCalls.filter((call) => call.method === "state"),
+      slot.rpcCalls.filter((call) => call.method === "policy"),
     ).toHaveLength(2),
   );
   const policy = configure.mock.calls[0]![0];
@@ -344,7 +348,7 @@ it("keeps policy edits independent of slow reports and drops both leases on unmo
   expect(reports).toHaveBeenCalledTimes(2);
   const count = slot.rpcCalls.length;
   slot.unmount();
-  await slot.emitRealtime("changed", null);
+  await slot.emitRealtime(`${WIRE}changed`, null);
   await act(async () => invalidate());
   expect(slot.rpcCalls).toHaveLength(count);
 });
@@ -360,7 +364,7 @@ it("shows background progress on the action and toasts only completion", async (
     clearedBytes: 0,
   };
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   const button = within(slot.container).getByRole("button", {
     name: "Clear archived files",
@@ -374,7 +378,7 @@ it("shows background progress on the action and toasts only completion", async (
     clearedBytes: 100,
   };
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   await waitFor(() =>
     expect(
@@ -411,7 +415,7 @@ it("keeps all-machines cleanup busy until the machine jobs complete", async () =
   expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   hosts[0]!.largeFileCleanup = { state: "running", startedAt: Date.now() };
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   expect(
     page
@@ -425,7 +429,7 @@ it("keeps all-machines cleanup busy until the machine jobs complete", async () =
     clearedBytes: 2 * 1024 * 1024 * 1024,
   };
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   await waitFor(() =>
     expect(
@@ -491,7 +495,7 @@ it("starts orphan cleanup in the background without locking the page and toasts 
   ).toEqual({ hostId: "host_test", kind: "orphans" });
   hosts[0]!.maintenanceJobs = [{ state: "running", kind: "orphans" }];
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   expect(
@@ -513,7 +517,7 @@ it("starts orphan cleanup in the background without locking the page and toasts 
     },
   ];
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   await waitFor(() =>
     expect(
@@ -594,7 +598,7 @@ it.each([
       },
     ];
     await act(async () => {
-      await slot.emitRealtime("changed", null);
+      await slot.emitRealtime(`${WIRE}changed`, null);
     });
     await waitFor(() =>
       expect(
@@ -633,7 +637,7 @@ it("keeps worktree removal spinning through queued and running states, then toas
     { path: worktreePath, state: "queued" },
   ];
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   const button = page.getByRole("button", { name: "Remove worktree: heavy" });
   expect(button.getAttribute("aria-busy")).toBe("true");
@@ -643,14 +647,14 @@ it("keeps worktree removal spinning through queued and running states, then toas
     { path: worktreePath, state: "running" },
   ];
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   hosts[0]!.report!.externalWorktrees = [];
   hosts[0]!.externalWorktreeRemovals = [
     { path: worktreePath, state: "completed", removedBytes: 4096 },
   ];
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   await waitFor(() =>
     expect(
@@ -689,7 +693,7 @@ it("shows scan progress immediately and waits for the updated report before toas
   hosts[0]!.scan = { state: "idle" };
   hosts[0]!.report!.scannedAt += 1000;
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   await waitFor(() =>
     expect(
@@ -725,7 +729,7 @@ it("aggregates background completions across cleanup types while keeping failure
     { kind: "orphans", state: "failed", message: "Machine disconnected" },
   ];
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   await waitFor(() =>
     expect(
@@ -745,7 +749,7 @@ it("aggregates background completions across cleanup types while keeping failure
       ?.textContent,
   ).toContain("Machine disconnected");
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   expect(
     document.querySelector('[data-sonner-toast][data-type="success"]')
@@ -807,7 +811,7 @@ it("shows a row cleanup started before the page loaded as busy", async () => {
     },
     status: { state: "running" },
   });
-  await slot.emitRealtime("changed", null);
+  await slot.emitRealtime(`${WIRE}changed`, null);
   await waitFor(() =>
     expect(
       within(slot.container)
@@ -823,14 +827,14 @@ it("does not toast scans that BB ran in the background", async () => {
   await page.findByRole("button", { name: "Rescan machine" });
   hosts[0]!.scan = { state: "scanning", startedAt: Date.now() };
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   await page.findByRole("button", { name: "Scanning…" });
   const calls = reports.mock.calls.length;
   hosts[0]!.scan = { state: "idle" };
   hosts[0]!.report!.scannedAt += 1000;
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   await page.findByRole("button", { name: "Rescan machine" });
   expect(reports.mock.calls.length).toBeGreaterThan(calls);
@@ -855,7 +859,7 @@ it("omits freed space from a combined toast when one completion has no size", as
     { path: "/fixture/worktree", state: "completed", removedBytes: 0 },
   ];
   await act(async () => {
-    await slot.emitRealtime("changed", null);
+    await slot.emitRealtime(`${WIRE}changed`, null);
   });
   await waitFor(() =>
     expect(
