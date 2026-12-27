@@ -466,6 +466,18 @@ export class ServiceGraph {
     return waiting.length ? this.waitingFor(node.source, waiting) : undefined;
   }
 
+  unusedDetail(id: string): string | undefined {
+    const entry = this.nodes.get(id)?.source.entry;
+    if (entry?.syntax !== "plugin") return undefined;
+    const problems = entry.value.optional.flatMap((wanted) => {
+      const provider = this.provider(wanted.id, this.live);
+      if (typeof provider !== "string") return [];
+      const found = declared(this.live.get(provider)?.source, wanted.id);
+      return versionProblem(wanted, found) ?? [];
+    });
+    return problems.length ? "Not using " + problems.join(", ") : undefined;
+  }
+
   private waitsFor({ source, unset }: Node, view: View) {
     return [
       ...this.missing(source, view),
@@ -545,17 +557,21 @@ export class ServiceGraph {
     };
   }
 
-  follow(service: string, change: (active?: GraphProvider) => void) {
+  follow(
+    service: string,
+    change: (active?: GraphProvider, pluginId?: string) => void,
+  ) {
     let current: GraphProvider | undefined;
     const check = () => {
       const id = this.provider(service, this.live);
+      const pluginId = typeof id === "string" ? id : undefined;
       const next =
-        typeof id === "string"
-          ? this.nodes.get(id)?.mount?.graph.get(service)
-          : undefined;
+        pluginId === undefined
+          ? undefined
+          : this.nodes.get(pluginId)?.mount?.graph.get(service);
       if (next === current) return;
       current = next;
-      change(next);
+      change(next, pluginId);
     };
     this.optional.add(check);
     check();

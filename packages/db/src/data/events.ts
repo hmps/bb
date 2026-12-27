@@ -68,7 +68,6 @@ import type { DbNotifier } from "../notifier.js";
 import {
   environments,
   events,
-  promptHistoryEntries,
   threadDynamicContextFileStates,
   threadSearchSegments,
   threads,
@@ -324,15 +323,6 @@ export function deleteThreadEventSuffixInTransaction(
   db: DbTransaction,
   args: DeleteThreadEventSuffixArgs,
 ): DeleteThreadEventSuffixResult {
-  db.delete(promptHistoryEntries)
-    .where(
-      and(
-        eq(promptHistoryEntries.threadId, args.threadId),
-        gte(promptHistoryEntries.requestSequence, args.cutoffSequence),
-        lte(promptHistoryEntries.requestSequence, args.oldMaxSequence),
-      ),
-    )
-    .run();
   db.delete(threadSearchSegments)
     .where(
       and(

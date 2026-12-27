@@ -547,6 +547,18 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
   contexts.follow("ai-services", (provider) =>
     deps.aiServices.connect(provider),
   );
+  contexts.follow("agent-skills", (provider) =>
+    deps.agentSkills?.connect(provider),
+  );
+  contexts.follow("skill-registry", (provider) =>
+    deps.skillRegistry?.connect(provider),
+  );
+  contexts.follow("prompt-history", (provider) =>
+    deps.promptHistory?.connect(provider),
+  );
+  contexts.follow("terminals", (provider, pluginId) =>
+    deps.terminalSessions?.connect(provider, pluginId),
+  );
   const choices = new Map<string, { service: string; plugin: string | null }>();
   function notifyTags(id: string, tags: readonly string[] | null) {
     if (tags === null) return deps.hub.notifyPluginChanged(id, null);
@@ -652,9 +664,13 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
       status: row.enabled ? ("starting" as const) : ("disabled" as const),
       detail: null,
     };
-    const idle =
-      stored.status === "degraded" ? contexts.idleDetail(row.id) : undefined;
-    return idle === undefined ? stored : { ...stored, detail: idle };
+    const detail =
+      stored.status === "degraded"
+        ? contexts.idleDetail(row.id)
+        : stored.status === "running" && stored.detail === null
+          ? contexts.unusedDetail(row.id)
+          : undefined;
+    return detail === undefined ? stored : { ...stored, detail };
   }
 
   function setDevBuildProblem(
@@ -2158,6 +2174,9 @@ export function createPluginRuntime(context: PluginRuntimeContext) {
     }
     const handle = createPluginApi({
       recordPluginUse: () => capturePluginUse(deps, row.id),
+      bundled: row.sourceKind === "builtin",
+      terminalShells: (onDispose) =>
+        deps.terminalSessions?.shellsFor(row.id, onDispose),
       pluginId: row.id,
       pluginLog,
       db: deps.db,

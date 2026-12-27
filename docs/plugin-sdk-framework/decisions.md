@@ -31,7 +31,7 @@ checks below as they land. Do not silently reinterpret installed entries.
 | 5 · Configuration | Prefer required settings and live changes. No new `ctx.status`.                                                                                                                 | R4 and R8: invalid values, waiting and V1 setup behavior.                                                   |
 | 6 · Compatibility | Keep the replay requirement. Evaluate a separate package and generation-aware adapters, not a version bump in place.                                                            | R8–R11: unmodified archives, installed upgrades, rollback and a separate release decision.                  |
 
-Sections 7 to 18 are an implementation of that design in `@get-bb/plugin`.
+Sections 7 to 19 are an implementation of that design in `@get-bb/plugin`.
 They differ from the proposal in two places, which still need a decision:
 
 | Topic         | Proposal                                        | Implemented                                                                                   |
@@ -267,6 +267,55 @@ a replacement crashes, the owner's part comes back.
 
 **Checks:** [app loader tests][app-loader], [settings tests][choices].
 
+## 19. bb can't lose a part that it can't work without
+
+The plugins that draw the navigation, the thread list and the composer are
+required: bb refuses to turn them off and says why. `requiredPluginReason` lists
+them. A person changes such a part by picking another plugin for it, which still
+leaves bb's own as the fallback.
+
+A required plugin can still be off, from before this rule, or fail to start. The
+place where it belongs then says so, with a button that turns it on or restarts
+it. That button is in core, so it works when no plugin runs.
+
+**Checks:** [safe mode tests][safe-mode], [notice tests][required].
+
+## 20. A plugin can own tables in bb's database
+
+A feature that lives in a plugin needs its rows next to bb's: to join them with
+threads, to save them in one transaction, and to lose them with their thread
+while the plugin is off. So bb keeps one database, and each table in it has one
+owner. The owner writes to it, and other plugins call a service of the owner.
+
+`Database.open(tables)` makes the tables from their Drizzle definitions and adds
+new columns and indexes. It never changes or removes a column, so an older
+version of bb can still read the table. A reference to one of bb's tables
+cascades or sets null, and has an index, so no plugin can stop or slow down the
+deletion of a thread.
+
+For now only the plugins that ship with bb can open tables. The rollback of an
+update restores a plugin's own files, and it does not restore shared tables yet.
+
+**Checks:** [table tests][tables], [a bundled plugin with tables][plugin-tables].
+
+## 21. A plugin can save its rows together with bb's change
+
+A plugin that records messages would lose one when bb stops between saving the
+message and telling the plugin. `ctx.on("thread-writes/messageSent")` runs while
+bb saves, in the same transaction, so both are saved or neither is. We chose this
+over a queue of undelivered events: it needs no retries, no event comes twice,
+and the plugin's rows are there as soon as the message is.
+
+The cost is that a listener runs inside bb's write. So it is synchronous, only
+plugins that ship with bb can use it for now, and when it throws, bb undoes what
+that listener wrote and saves the message anyway. The other events of threads
+still arrive after the change.
+
+**Checks:** [thread write tests][thread-writes].
+
+[thread-writes]: ../../apps/server/test/services/plugins/plugin-thread-writes.test.ts
+[tables]: ../../packages/plugin/src/__tests__/tables.test.ts
+[plugin-tables]: ../../apps/server/test/services/plugins/plugin-tables.test.ts
 [reference]: ../../plugins/bb-guide/skills/bb-plugin-authoring/references/plugin-api.md
 [v1]: ../../packages/plugin/src/__tests__/v1-api.test.ts
 [contracts]: ../../packages/plugin/src/__tests__/contracts.test.ts
@@ -284,3 +333,5 @@ a replacement crashes, the owner's part comes back.
 [identity]: ../../packages/plugin-sdk/src/testing/__tests__/next-install.test.ts
 [app-loader]: ../../apps/app/src/lib/plugin-frontend-reload.test.ts
 [choices]: ../../apps/app/src/components/settings/PluginChoiceSettings.test.tsx
+[safe-mode]: ../../apps/server/test/services/plugins/plugin-safe-mode.test.ts
+[required]: ../../apps/app/src/components/plugin/RequiredPluginNotice.test.tsx

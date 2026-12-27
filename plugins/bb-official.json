@@ -34,6 +34,10 @@
     "category": "cloud-and-remote",
     "screenshots": []
   },
+  "local-network": {
+    "category": "cloud-and-remote",
+    "screenshots": []
+  },
   "tailscale": {
     "category": "cloud-and-remote",
     "screenshots": []
@@ -126,6 +130,10 @@
     "category": "agents-and-providers",
     "screenshots": []
   },
+  "skills-marketplace": {
+    "category": "agents-and-providers",
+    "screenshots": []
+  },
   "navigation": {
     "category": "thread-management",
     "screenshots": []
@@ -136,6 +144,10 @@
   },
   "composer": {
     "category": "thread-management",
+    "screenshots": []
+  },
+  "terminals": {
+    "category": "utilities",
     "screenshots": []
   },
   "concurrency-limit": {
@@ -223,6 +235,10 @@
   },
   "environment-modal-sandbox": {
     "category": "cloud-and-remote",
+    "screenshots": []
+  },
+  "prompt-history": {
+    "category": "memory-and-context",
     "screenshots": []
   },
   "prompt-library": {

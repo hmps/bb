@@ -1,3 +1,5 @@
+import { createPromptHistory } from "../../src/services/prompt-history.js";
+import { createTestPromptHistory } from "./prompt-history.js";
 import { installDefaultEnvironmentProviders } from "./environment-provider.js";
 import { registerTestHarnessWarmup } from "./test-harness-warmup.js";
 import {
@@ -54,7 +56,10 @@ import {
 import { createAppVersionService } from "../../src/services/system/app-version.js";
 import { createBbAppManagedConfigReloader } from "../../src/services/system/bb-app-managed-config.js";
 import { createNoopTelemetryService } from "../../src/services/system/telemetry.js";
-import { TerminalSessionLifecycle } from "../../src/services/terminals/terminal-session-lifecycle.js";
+import { createTestAgentSkills } from "./agent-skills.js";
+import { createTestSkillRegistry } from "./skill-registry.js";
+import { createTestTerminalSessions } from "./terminals.js";
+import { TerminalShells } from "../../src/services/terminals/terminal-shells.js";
 import { createLifecycleDedupers } from "../../src/lifecycle-dedupers.js";
 import type { ServerAppDeps, ServerRuntimeConfig } from "../../src/types.js";
 import {
@@ -117,6 +122,8 @@ export type TestAppHarnessConfigOverrides = Partial<ServerRuntimeConfig> & {
   skillIndexClock?: () => number;
   liveCommandsClock?: () => number;
   seedFirstPartyProviders?: boolean;
+  /** Off for a test that starts the Prompt history plugin itself. */
+  rememberPrompts?: boolean;
   restartOn?: { dataDir: string; db: DbConnection };
   deferProviderRegistrations?: boolean;
   logSink?: (line: string) => void;
@@ -193,6 +200,7 @@ export async function createTestAppHarness(
     skillIndexClock,
     liveCommandsClock,
     seedFirstPartyProviders = true,
+    rememberPrompts = true,
     restartOn,
     deferProviderRegistrations = false,
     logSink,
@@ -281,16 +289,21 @@ export async function createTestAppHarness(
     appUrl: "https://bb.example.test",
     ...configOverrides,
   };
-  const terminalSessions = new TerminalSessionLifecycle({
+  const terminalShells = new TerminalShells({
     attachTimeoutMs: terminalAttachTimeoutMs,
-    ...(terminalCloseTimeoutMs === undefined
-      ? {}
-      : { closeTimeoutMs: terminalCloseTimeoutMs }),
     config,
     db,
     hub,
-    logger,
     openTimeoutMs: terminalOpenTimeoutMs,
+  });
+  const terminalSessions = createTestTerminalSessions({
+    ...(terminalCloseTimeoutMs === undefined
+      ? {}
+      : { closeTimeoutMs: terminalCloseTimeoutMs }),
+    db,
+    hub,
+    logger,
+    shells: terminalShells,
   });
   const bbAppManagedConfig = await createBbAppManagedConfigReloader({
     config,
@@ -298,6 +311,7 @@ export async function createTestAppHarness(
     logger,
   });
   const telemetry = createNoopTelemetryService();
+  const agentSkills = createTestAgentSkills(logger);
   const skillTreeRegistry = new SkillTreeRegistry();
   const aiServices = createTestAiServices(() =>
     hub.notifySystem(["config-changed"]),
@@ -313,6 +327,7 @@ export async function createTestAppHarness(
     providerRegistry,
     pluginHostArtifacts,
     aiServices,
+    agentSkills,
     skillTreeRegistry,
     telemetry,
     terminalSessions,
@@ -357,6 +372,7 @@ export async function createTestAppHarness(
           pendingInteractions,
           pluginHostArtifacts,
           providerRegistry,
+          agentSkills,
           skillTreeRegistry,
           telemetry,
           terminalSessions,
@@ -411,9 +427,15 @@ export async function createTestAppHarness(
       liveCommandsClock === undefined ? {} : { now: liveCommandsClock },
     ),
     aiServices,
+    agentSkills,
     skillTreeRegistry,
     telemetry,
+    skillRegistry: createTestSkillRegistry(),
+    promptHistory: rememberPrompts
+      ? createTestPromptHistory(db)
+      : createPromptHistory(),
     terminalSessions,
+    terminalShells,
     watchInterests,
     sharedPorts,
     walCheckpointer,

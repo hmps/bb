@@ -24,6 +24,11 @@ export const AiServices: CoreService<
     changed: NativeEvent<() => void | Promise<void>>;
   }
 > = core("ai-services", { changed: "event" });
+/** The shells behind bb's terminals, for a plugin that provides `Terminals`. */
+export const TerminalShells: CoreService<
+  "terminal-shells",
+  Core.TerminalShells
+> = core("terminal-shells", {});
 export const HostConnections: CoreService<
   "host-connections",
   Core.HostConnections
@@ -61,12 +66,21 @@ export const Plugins: CoreService<"plugins", Core.Plugins> = core(
   {},
 );
 export const Skills: CoreService<"skills", Core.Skills> = core("skills", {});
+/** Which skills bb gives to an agent. The bundled Skills plugin provides it. */
+export const AgentSkills: CoreService<"agent-skills", Core.AgentSkills> = core(
+  "agent-skills",
+  {},
+);
+/** Where bb finds skills to install. The bundled Skills marketplace plugin provides it from skills.sh. */
+export const SkillRegistry: CoreService<"skill-registry", Core.SkillRegistry> =
+  core("skill-registry", {});
 export const Theme: CoreService<"theme", Core.Theme> = core("theme", {});
 export const ThreadSections: CoreService<
   "thread-sections",
   Core.ThreadSections
 > = core("thread-sections", {});
 export const Status: CoreService<"status", Core.Status> = core("status", {});
+/** What a person sent before. The bundled Prompt history plugin provides it. */
 export const PromptHistory: CoreService<"prompt-history", Core.PromptHistory> =
   core("prompt-history", {});
 export const DesktopBrowsers: CoreService<
@@ -106,6 +120,15 @@ export const ServerMove: CoreService<"server-move", Core.ServerMove> = core(
   {},
 );
 export type {
+  TerminalEnd,
+  TerminalKeeper,
+  TerminalPlace,
+  TerminalRecord,
+  TerminalScope,
+  TerminalSize,
+  TerminalStarted,
+} from "@get-bb/plugin-sdk/internal/graph-types";
+export type {
   PluginAiCompleteOptions as AiCompleteOptions,
   PluginAiServiceDeclaration as AiServiceDeclaration,
   PluginAiServiceStatus as AiServiceStatus,
@@ -121,6 +144,7 @@ export type {
   MachineExecutor,
   MachineExecutorRequest,
   ServerAccessGrant,
+  ServerAccessListening,
   ServerAccessProviderDeclaration,
   ServerAccessRouteKind,
   ExperimentalDesktopBrowserAcquireInput as DesktopBrowserAcquireInput,

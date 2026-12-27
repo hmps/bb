@@ -2,8 +2,10 @@
 import "@/test/thread-detail-prompt-area-harness";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { ResolvedThreadExecutionOptions } from "@bb/domain";
-import type { SystemExecutionOptionsResponse } from "@bb/server-contract";
+import type {
+  SystemExecutionOptionsResponse,
+  ThreadDefaultExecutionOptionsResponse,
+} from "@bb/server-contract";
 import { createDeferredPromise } from "@bb/test-helpers";
 import {
   makeProviderInfo,
@@ -48,12 +50,14 @@ const catalog: SystemExecutionOptionsResponse = {
   permissionCeiling: "full",
   modelLoadError: null,
 };
-const selection: ResolvedThreadExecutionOptions = {
+const selection: ThreadDefaultExecutionOptionsResponse = {
   model: "claude-sonnet-5",
   reasoningLevel: "high",
   permissionMode: "full",
   serviceTier: "default",
   source: "client/turn/start",
+  providerId,
+  providerSwitchSequence: 0,
 };
 
 afterEach(() => {
@@ -67,7 +71,8 @@ it.each(["catalog", "thread"])(
   "keeps a cold composer neutral when %s data arrives first",
   async (first) => {
     const models = createDeferredPromise<SystemExecutionOptionsResponse>();
-    const defaults = createDeferredPromise<ResolvedThreadExecutionOptions>();
+    const defaults =
+      createDeferredPromise<ThreadDefaultExecutionOptionsResponse>();
     vi.spyOn(sdk.system, "executionOptions").mockReturnValue(models.promise);
     vi.spyOn(sdk.threads, "defaultExecutionOptions").mockReturnValue(
       defaults.promise,

@@ -46,6 +46,7 @@ export interface SkillSource {
 }
 
 export interface SkillToolArgs {
+  enabled: () => boolean;
   skills: () => SkillSource;
   projectOf: (conversationId: ConversationId) => Promise<string | undefined>;
   machines: Machines;
@@ -228,7 +229,7 @@ export function createSkillTool(args: SkillToolArgs): AgentTool {
           );
         }
         return result.truncated
-          ? `${result.content}\n… (cut: the file is ${result.bytes} bytes; read the rest on ${machine.name} with the read tool)`
+          ? `${result.content}\n… (cut: the file is ${result.bytes} bytes; read the rest on ${machine.name} with the read tool, from offset ${result.content.length})`
           : result.content;
       },
       files: () => Promise.resolve(skill.files),
@@ -266,6 +267,10 @@ export function createSkillTool(args: SkillToolArgs): AgentTool {
       files: opt(arr(str())),
     }),
     execute: async (input, api, context): Promise<ToolExecutionResult> => {
+      if (!args.enabled())
+        return failed(
+          "Skills are off in this bb: its Skills plugin is turned off.",
+        );
       const signal = context.abortSignal;
       if ((input.machine === undefined) !== (input.directory === undefined)) {
         return failed(

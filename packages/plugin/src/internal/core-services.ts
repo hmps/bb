@@ -13,6 +13,7 @@ import type {
 import type { Client, Service } from "../contract.js";
 import type * as Stable from "../core.js";
 import type * as Experimental from "../experimental.js";
+import type * as Tables from "../tables.js";
 
 export interface CoreScope {
   readonly api: BbPluginApi;
@@ -28,9 +29,16 @@ type ServerContracts<M> = {
   ]: M[K];
 };
 type Contracts = ServerContracts<typeof Stable> &
-  ServerContracts<typeof Experimental>;
+  ServerContracts<typeof Experimental> &
+  ServerContracts<typeof Tables>;
 /** Core contracts that a plugin that ships with bb implements. */
-const moved = ["ai-services"] as const;
+const moved = [
+  "agent-skills",
+  "ai-services",
+  "prompt-history",
+  "skill-registry",
+  "terminals",
+] as const;
 type CoreServices = {
   readonly [Id in Exclude<keyof Contracts, (typeof moved)[number]>]: (
     scope: CoreScope,
@@ -57,7 +65,6 @@ const services: CoreServices = {
   providers: ({ products }) => products["@bb/providers"],
   workspace: ({ products }) => products["@bb/workspace"],
   files: ({ products }) => products["@bb/files"],
-  terminals: ({ products }) => products["@bb/terminals"],
   system: ({ products }) => products["@bb/system"],
   preferences: ({ products }) => products["@bb/preferences"],
   storage: ({ api: { storage } }) => ({
@@ -66,6 +73,9 @@ const services: CoreServices = {
     migrate: (database, statements) => storage.migrate(database, statements),
     directory: () => storage.experimental_directory(),
   }),
+  database: ({ api }) =>
+    api.internal_DO_NOT_USE_database as Client<typeof Tables.Database>,
+  "thread-writes": () => ({}),
   background: ({ background }) => background,
   cli: ({ api }) => api.cli,
   http: ({ products }) => products["@bb/http"],
@@ -76,6 +86,7 @@ const services: CoreServices = {
     products["@bb/environmentProviders"],
   "machine-providers": ({ products }) => products["@bb/machineProviders"],
   "server-access": ({ api }) => api.experimental_serverAccess,
+  "terminal-shells": ({ api }) => api.internal_DO_NOT_USE_terminalShells,
   "host-connections": ({ api }) => ({
     ensureSharedPortTunnel: (hostId) =>
       api.hosts.ensureSharedPortTunnel(hostId),
@@ -98,8 +109,6 @@ const services: CoreServices = {
   theme: ({ api }) => later(() => api.sdk.theme),
   "thread-sections": ({ api }) => later(() => api.sdk.threadSections),
   status: ({ api }) => later(() => api.sdk.status),
-  "prompt-history": ({ api }) =>
-    later(() => api.sdk.experimental_promptHistory),
   "desktop-browsers": ({ api }) =>
     later(() => api.sdk.experimental_desktopBrowsers),
   access: ({ api }) => later(() => api.sdk.experimental_access),
@@ -130,6 +139,14 @@ export function coreProvider(
     service,
     client: ({ signal }: Consumer) => make(scope(signal)),
     listen(member, consumer, listener, options, signal) {
+      if (service.id === "thread-writes")
+        return scope(signal).api.internal_DO_NOT_USE_onThreadWrite(
+          member,
+          (payload) => {
+            if (consumer.live() && !signal.aborted)
+              return Reflect.apply(listener, undefined, [payload]);
+          },
+        );
       if (!consumer.native)
         throw new Error(`"${service.id}/${member}" is not available here`);
       return consumer.native(service, member, listener, options, signal);
