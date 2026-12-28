@@ -53,6 +53,14 @@ Machine daemons update themselves only when `HOST_DAEMON_PROTOCOL_VERSION` chang
 - On a merge conflict, set the value above both sides. Update `packages/host-daemon-contract/test/contract.test.ts`.
 - The script stops when the merged value is not above upstream's value.
 
+## Timeline projection version
+
+The fork moves a settled plugin form to its settle event. So the rows that the fork saves for a thread timeline differ from upstream's rows.
+
+- Keep `TIMELINE_PROJECTION_VERSION` in `packages/thread-view/src/timeline-projection-version.ts` above upstream's value.
+- On a merge conflict, set the value above both sides.
+- Record the new digest in `apps/server/test/services/threads/stored-timeline-version.test.ts`. The failing test shows the digest.
+
 ## Checks
 
 ```sh

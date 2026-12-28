@@ -1,8 +1,27 @@
 import type * as Core from "@get-bb/plugin-sdk/internal/graph-types";
-import type { NativeEvent, NativeSlot, Service } from "./contract.js";
+import {
+  slot as plainSlot,
+  type DataSlot,
+  type NativeEvent,
+  type NativeSlot,
+  type Service,
+} from "./contract.js";
 import { core, declare, type CoreService } from "./core.js";
 
 // Services that work today but whose shape may still change in a minor release.
+
+export type { DataSlot, DataSlotClient } from "./contract.js";
+/**
+ * A slot whose entries carry data, such as a label and an icon. Read them with
+ * `useSlotEntries`, and draw one with `Outlet` and `only`, both from
+ * `@get-bb/plugin/experimental-ui`.
+ */
+export function slot<Props extends object, Data extends object>(): DataSlot<
+  Props,
+  Data
+> {
+  return Object.freeze({ ...plainSlot<Props>(), carriesData: true });
+}
 
 export const EnvironmentProviders: CoreService<
   "environment-providers",
@@ -61,11 +80,12 @@ export const Lifecycle: CoreService<"lifecycle", Core.Lifecycle> = core(
   "lifecycle",
   {},
 );
-export const Plugins: CoreService<"plugins", Core.Plugins> = core(
-  "plugins",
+export const Plugins: CoreService<"plugins", Core.Plugins, {}, Core.Plugins> =
+  core("plugins", {});
+export const Skills: CoreService<"skills", Core.Skills, {}, Core.Skills> = core(
+  "skills",
   {},
 );
-export const Skills: CoreService<"skills", Core.Skills> = core("skills", {});
 /** Which skills bb gives to an agent. The bundled Skills plugin provides it. */
 export const AgentSkills: CoreService<"agent-skills", Core.AgentSkills> = core(
   "agent-skills",
@@ -77,6 +97,8 @@ export const SkillRegistry: CoreService<"skill-registry", Core.SkillRegistry> =
 export const Theme: CoreService<"theme", Core.Theme> = core("theme", {});
 export const ThreadSections: CoreService<
   "thread-sections",
+  Core.ThreadSections,
+  {},
   Core.ThreadSections
 > = core("thread-sections", {});
 export const Status: CoreService<"status", Core.Status> = core("status", {});
@@ -89,8 +111,9 @@ export const DesktopBrowsers: CoreService<
 > = core("desktop-browsers", {});
 export const Access: CoreService<"access", Core.Access> = core("access", {});
 /**
- * bb's whole SDK as one object, for a tool that takes the name of a method to
- * call. Otherwise inject the services you use, so that bb can show them.
+ * bb's whole SDK as one object, for bb's own agent, which calls a method by its name.
+ *
+ * @deprecated Inject the services you use, so that bb can show them. This goes away.
  */
 export const Sdk: CoreService<"sdk", Core.Sdk, {}, Core.AppSdk> = core(
   "sdk",

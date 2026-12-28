@@ -16,12 +16,18 @@ import {
 import {
   defineService,
   event,
+  Files,
   method,
+  Providers,
   Shell,
   slot,
   state,
+  type Client,
   type StreamSnapshot,
+  Threads,
 } from "../index.js";
+import { slot as dataSlot, ThreadSections } from "../experimental.js";
+import { useSlotEntries, type SlotEntry } from "../experimental-ui.js";
 import { fakeService } from "../testing/index.js";
 import { addedTo, loadPluginApp, renderSlot } from "../testing/app.js";
 
@@ -164,6 +170,133 @@ describe("app services", () => {
     render(fakeService(Notes, { title: () => 1 as never }));
     await screen.findByText(/output validation failed: .*string/u);
   });
+});
+
+it("calls bb's services the way a server entry does", async () => {
+  const results: unknown[] = [];
+  let threads!: Client<typeof Threads, "app">;
+  const plugin = await loadPluginApp(
+    definePlugin({
+      inject: [Shell, Threads, Files, ThreadSections, Providers],
+      apply(ctx) {
+        threads = ctx.threads;
+        ctx.shell.homepageSection.add({
+          id: "calls",
+          title: "Calls",
+          component: () => (
+            <button
+              onClick={() =>
+                void (async () => {
+                  await ctx.threads.send("t1", "Continue");
+                  const fork = await ctx.threads.fork("t1");
+                  results.push(fork.id);
+                  await ctx.threads.queue.cancel("t1", "q1");
+                  const file = ctx.files.onHost("h1");
+                  await file.read({ path: "/a" });
+                  await ctx.threadSections.delete({ id: "s1" });
+                  results.push(await ctx.providers.setEnabled("codex", false));
+                  results.push("done");
+                })()
+              }
+            >
+              Go
+            </button>
+          ),
+        });
+      },
+    }),
+    { pluginId: "notes" },
+  );
+  const answer = (value: unknown) => async () => value as never;
+  const { inspection } = renderSlot(
+    plugin.homepageSections[0]!,
+    { projectId: null },
+    {
+      sdk: {
+        threads: {
+          send: answer({}),
+          fork: answer({ id: "t2" }),
+          queuedMessages: { delete: answer({}) },
+        },
+        files: { read: answer({}) },
+        threadSections: { delete: answer({}) },
+        providers: { setEnabled: answer("off") },
+      },
+    },
+  );
+  fireEvent.click(screen.getByText("Go"));
+  await waitFor(() => expect(results).toEqual(["t2", "off", "done"]));
+  expect(inspection.sdkCalls).toMatchObject([
+    {
+      args: [
+        {
+          threadId: "t1",
+          mode: "auto",
+          input: [{ type: "text", text: "Continue", mentions: [] }],
+        },
+      ],
+    },
+    { args: [{ sourceThreadId: "t1" }] },
+    { args: [{ threadId: "t1", queuedMessageId: "q1" }] },
+    { args: [{ hostId: "h1", path: "/a" }] },
+    { args: [{ id: "s1" }] },
+    { args: [{ providerId: "codex", enabled: false }] },
+  ]);
+  expectTypeOf(threads).not.toHaveProperty("recheckQueue");
+  expectTypeOf(threads.queue).not.toHaveProperty("recheck");
+  expectTypeOf(threads.events).not.toHaveProperty("follow");
+  expect(threads).not.toHaveProperty("onChange");
+  expect(threads.queue).not.toHaveProperty("recheck");
+  expect(threads.events).not.toHaveProperty("follow");
+});
+
+it("follows a provider's usage, or reads it once", async () => {
+  const usage = { status: "ready", data: { rows: ["followed"] } };
+  const reads: string[] = [];
+  const plugin = await loadPluginApp(
+    definePlugin({
+      inject: [Shell, Providers],
+      apply({ shell }) {
+        shell.homepageSection.add({
+          id: "usage",
+          title: "Usage",
+          component: () => {
+            const providers = useService(Providers);
+            const shown = useObserve(providers.usage("codex"));
+            return (
+              <button
+                onClick={() =>
+                  void providers
+                    .usage("codex")
+                    .then((value) => reads.push(JSON.stringify(value)))
+                }
+              >
+                {JSON.stringify(shown.data)}
+              </button>
+            );
+          },
+        });
+      },
+    }),
+    {
+      pluginId: "notes",
+      providers: {
+        usage: () => ({ getSnapshot: () => usage, subscribe: () => () => {} }),
+      } as never,
+    },
+  );
+  const { inspection } = renderSlot(
+    plugin.homepageSections[0]!,
+    { projectId: null },
+    {
+      sdk: {
+        system: { usageLimits: async () => ({ rows: ["read"] }) as never },
+      },
+    },
+  );
+  fireEvent.click(screen.getByText('{"rows":["followed"]}'));
+  await waitFor(() => expect(reads).toEqual(['{"rows":["read"]}']));
+  expect(inspection.sdkCalls).toHaveLength(1);
 });
 
 it("knows the plugin by the services it provides", async () => {
@@ -351,4 +484,36 @@ it("gives a replacement the owner's props and the original part", async () => {
   expect(screen.getByText("original").parentElement?.textContent).toBe(
     "T-1: original",
   );
+});
+
+it("types an entry's data, and shows it to a test", async () => {
+  const Book = defineService(
+    "book",
+    { chapter: dataSlot<{ page: number }, { label: string }>() },
+    { on: "app" },
+  );
+  const plugin = await loadPluginApp(
+    definePlugin({
+      inject: [Book],
+      apply({ book }) {
+        book.chapter.add({
+          id: "one",
+          data: { label: "One" },
+          component: ({ page }) => <p>{`Page ${page}`}</p>,
+        });
+        expect(() =>
+          // @ts-expect-error The slot asks for data
+          book.chapter.add({ id: "two", component: () => null }),
+        ).toThrow('"book.chapter" entry "two" needs data');
+      },
+    }),
+  );
+  const [chapter] = addedTo(plugin, Book, "chapter");
+  expect(chapter!.data).toEqual({ label: "One" });
+  expectTypeOf(chapter!.data).toEqualTypeOf<{ label: string }>();
+  expectTypeOf(useSlotEntries<typeof Book, "chapter">).returns.toEqualTypeOf<
+    readonly SlotEntry<{ label: string }>[]
+  >();
+  renderSlot(chapter!, { page: 4 });
+  screen.getByText("Page 4");
 });
