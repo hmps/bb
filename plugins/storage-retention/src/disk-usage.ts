@@ -1,4 +1,4 @@
-import { experimental_spawnHostProcess as spawn } from "@get-bb/plugin-sdk/process";
+import { spawnHostProcess as spawn } from "@get-bb/plugin/process";
 import { existsSync, type Dirent, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";

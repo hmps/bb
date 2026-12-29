@@ -24,9 +24,11 @@ export type {
   PreferencesInApp,
   ProjectsInApp,
   ProvidersInApp,
+  SidebarInApp,
   SystemInApp,
   TerminalsInApp,
   ThreadsInApp,
+  WorkspaceInApp,
 } from "./app-calls.js";
 export type { Http, Server } from "./server-services.js";
 export type { Mentions } from "../mentions.js";
@@ -49,26 +51,34 @@ export type {
   Platform,
   SystemSettings,
 } from "../next-system.js";
-export type { Composer, Navigation } from "../surface.js";
+export type { Composer, Navigation, ThreadRequests } from "../surface.js";
 export type {
   BrowserToolbarActionProps,
   CommandContext,
+  ComposerActionContext,
+  ComposerApi,
   ComposerCommandRegistration,
   ComposerCustomization,
   ComposerMenuItem,
-  ComposerTarget,
   DiffRendererProps,
   FileOpenerProps,
   FileOpenerSource,
   InteractionProps,
+  MessageActionItemInput,
   MessageActionRegistration,
+  MessageActionSelectionInput,
+  NewThreadPanelActionContext,
   SidebarFooterAction,
+  SidebarFooterActionContext,
   SidebarFooterController,
   SidebarNavigationProps,
   SlotRegistrations,
+  ThreadActionBulkItemInput,
   ThreadActionDataInput,
+  ThreadActionItemInput,
   ThreadActionRegistration,
   ThreadListProps,
+  ThreadTabActionContext,
 } from "../slot-contracts.js";
 
 export interface ChangeEvents {
@@ -210,7 +220,12 @@ export interface PromptHistory {
 }
 export type DesktopBrowsers = PluginBbSdk["experimental_desktopBrowsers"];
 export type Access = PluginBbSdk["experimental_access"];
-export type ServerMove = PluginBbSdk["experimental_server"];
+export type ServerMove = PluginBbSdk["experimental_server"] & {
+  /** Delete the old server's data on a machine that the server moved away from. */
+  deleteOldCopy(
+    hostId: string,
+  ): ReturnType<PluginBbSdk["hosts"]["experimental_deleteOldServerCopy"]>;
+};
 export type AiTextTask = "thread-title" | "commit-message";
 export type AiReply =
   | {
