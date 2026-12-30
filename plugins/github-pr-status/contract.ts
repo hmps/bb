@@ -263,10 +263,12 @@ export const PullRequestStatus = defineService(
       output: calls.pullRequests.output,
       keyTags: calls.pullRequests.keyTags,
       description: calls.pullRequests.experimental_description,
+      access: { environment: "viewer" },
       alias: { method: "pullRequests", discoverable: true },
     }),
     refresh: method({
       ...forEnvironment("refresh"),
+      access: { environment: "viewer" },
       output: calls.refresh.output,
       description: calls.refresh.experimental_description,
     }),
@@ -290,9 +292,6 @@ export const PullRequestStatus = defineService(
   {
     description: "GitHub pull request status and actions for bb environments.",
     version: "2.0",
-    formerly: {
-      "bb--github-pr-status:status": { pullRequests: "pullRequests" },
-    },
   },
 );
 

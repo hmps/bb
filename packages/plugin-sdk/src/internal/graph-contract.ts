@@ -1,6 +1,8 @@
 // Runtime half of a @get-bb/plugin contract: names, wire methods and call
 // envelopes. The server, the app and machine workers all use this one mapping.
 import type {
+  PluginAccess,
+  PluginRpcAccess,
   PluginRpcContract,
   StandardSchemaV1,
   StandardSchemaV1Issue,
@@ -20,6 +22,8 @@ export interface GraphMember {
   readonly output?: StandardSchemaV1;
   readonly payload?: StandardSchemaV1;
   readonly description?: string;
+  /** Who else may use it. Only the owner of the bb without one. */
+  readonly access?: PluginAccess;
   readonly tags?: (value: {
     readonly id: unknown;
     readonly input: unknown;
@@ -28,6 +32,8 @@ export interface GraphMember {
   /** Set when the value is a record that callers follow one key at a time. */
   readonly keyTags?: (key: string) => readonly string[];
   readonly retryable?: boolean;
+  /** A hook whose listeners get `next` and wrap the ones after them. */
+  readonly waterfall?: boolean;
   readonly alias?: string | GraphAlias;
   /** A slot that shows one plugin at a time, or its owner's own part. */
   readonly replaceable?: {
@@ -42,14 +48,10 @@ export interface GraphMember {
 export interface GraphService {
   readonly id: string;
   readonly on: "server" | "app" | "host";
-  /** MAJOR.MINOR. Only a plugin's server service has one. */
+  /** MAJOR.MINOR. A service of bb has none. */
   readonly version?: string;
   readonly core?: boolean;
   readonly description?: string;
-  /** Preview service names, and the member or V1 method behind each old member. */
-  readonly formerly?: Readonly<
-    Record<string, Readonly<Record<string, string>>>
-  >;
   readonly members: Readonly<Record<string, GraphMember>>;
 }
 
@@ -280,15 +282,57 @@ export function envelope(member: GraphMember): Envelope {
   return made;
 }
 
+const placeFields = {
+  thread: ["threadId", "threadIds"],
+  project: ["projectId", "projectIds"],
+  environment: ["environmentId", "environmentIds"],
+  machine: ["hostId", "hostIds"],
+} as const;
+
+/** The IDs under one of the names, or undefined when none of them is there. */
+function idsIn(value: unknown, names: readonly string[]): string[] | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const ids = names
+    .map((name) => Reflect.get(value, name) as unknown)
+    .filter((found) => found !== undefined && found !== null)
+    .flat();
+  return ids.length && ids.every((id) => typeof id === "string")
+    ? (ids as string[])
+    : undefined;
+}
+
+/** The places that a value names, for an `access` that asks for a role there. */
+export function namedPlaces(access: PluginAccess, value: unknown): string[] {
+  if (typeof access === "string") return [];
+  const place = Object.keys(access)[0] as keyof typeof placeFields;
+  return idsIn(value, placeFields[place]) ?? idsIn(value, ["keys"]) ?? [];
+}
+
+function accessOf(member: GraphMember): PluginRpcAccess | undefined {
+  const { access, id, input } = member;
+  if (access === undefined) return undefined;
+  return {
+    rule: access,
+    places(packed) {
+      const values = envelope(member).unpack(packed);
+      const named = namedPlaces(access, input && values[id ? 1 : 0]);
+      if (named.length || !id) return named;
+      return typeof values[0] === "string" ? [values[0]] : [];
+    },
+  };
+}
+
 /** The RPC contract behind a service's methods and states. */
 export function rpcContract(service: GraphService): PluginRpcContract {
   const contract: Record<string, PluginRpcContract[string]> = {};
   for (const [name, member] of Object.entries(service.members)) {
     if (member.kind !== "method" && member.kind !== "state") continue;
     const { input, output } = envelope(member);
+    const access = accessOf(member);
     contract[wireMethod(service.id, name)] = {
       input,
       output,
+      ...(access === undefined ? {} : { experimental_access: access }),
       ...(member.description === undefined
         ? {}
         : { experimental_description: member.description }),
@@ -368,5 +412,54 @@ export function aliased(
         }),
       },
     },
+  };
+}
+
+const bbOnlyServices: ReadonlySet<string> = new Set([
+  "agent-skills",
+  "database",
+  "plugin-use",
+  "sdk",
+  "setup-guide",
+  "sharing",
+  "skill-registry",
+  "terminal-shells",
+  "thread-writes",
+]);
+/** Whether a service comes from `@get-bb/plugin/bb-only`, or has a slot from there. */
+export function isBbOnly({ id, members }: GraphService): boolean {
+  return (
+    bbOnlyServices.has(id) ||
+    Object.values(members).some(({ carriesData }) => carriesData === true)
+  );
+}
+/** Stop a plugin from elsewhere that needs a part which can change in any release. */
+export function refuseBbOnly(services: readonly GraphService[]): void {
+  const service = services.find(isBbOnly);
+  if (service)
+    throw new Error(
+      `"${service.id}" is only for plugins that ship with bb, because it can change in any release`,
+    );
+}
+
+type ListenTo = (
+  name: string,
+  listener: unknown,
+  options?: unknown,
+) => () => void;
+/** The same as `on`, for one event. */
+export function onceOf(on: ListenTo): ListenTo {
+  return (name, listener, options) => {
+    if (typeof listener !== "function")
+      throw new TypeError(`ctx.once("${name}") needs a function`);
+    const stop = on(
+      name,
+      (...args: unknown[]) => {
+        stop();
+        return Reflect.apply(listener, undefined, args) as unknown;
+      },
+      options,
+    );
+    return stop;
   };
 }

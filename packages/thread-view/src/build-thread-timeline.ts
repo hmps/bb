@@ -1,3 +1,4 @@
+import { TURN_REQUEST_RETURNED_TO_QUEUE_REASON } from "@bb/domain";
 import type {
   ProviderCommand,
   ThreadContextWindowUsage,
@@ -16,8 +17,10 @@ import type {
   TimelineWorkflowWorkRow,
 } from "@bb/server-contract";
 import {
+  PEOPLE_NOTE_OPERATION,
   isBackgroundAgentTaskType,
   isBackgroundScriptTaskType,
+  peopleNoteMetadataSchema,
   type ActiveThinking,
   type CompletedTurnDisplay,
   type JsonValue,
@@ -284,6 +287,19 @@ function parentChangeForMessage(
   }
 }
 
+function peopleNoteSender(message: TimelineOperationMessage): {
+  senderUserId?: string;
+} {
+  const operation = message.threadOperation;
+  if (
+    operation?.operation !== "other" ||
+    operation.rawOperation !== PEOPLE_NOTE_OPERATION
+  )
+    return {};
+  const sender = peopleNoteMetadataSchema.safeParse(operation.metadata);
+  return sender.success ? { senderUserId: sender.data.senderUserId } : {};
+}
+
 function buildGenericOperationSystemRow({
   base,
   message,
@@ -295,6 +311,10 @@ function buildGenericOperationSystemRow({
     systemKind: "operation",
     operationKind,
     ...(operationKind === "reasoning" ? { reasoningId: message.id } : {}),
+    ...peopleNoteSender(message),
+    ...(message.mcpSignIn === undefined
+      ? {}
+      : { mcpSignIn: message.mcpSignIn }),
     title: message.title,
     detail: buildTimelineOperationDetail(message),
     status: message.status ?? null,
@@ -621,6 +641,9 @@ function buildMessageRows(
           attachments: toConversationAttachments(message.attachments),
           initiator: message.initiator,
           senderThreadId: message.senderThreadId,
+          ...(message.senderUserId === undefined
+            ? {}
+            : { senderUserId: message.senderUserId }),
           systemMessageKind: message.systemMessageKind,
           systemMessageSubject: message.systemMessageSubject,
           turnRequest: message.turnRequest,
@@ -909,6 +932,9 @@ function buildMessageRows(
           lifecycle: message.lifecycle,
           questions: message.questions,
           answers: message.answers,
+          ...(message.answeredByUserId === undefined
+            ? {}
+            : { answeredByUserId: message.answeredByUserId }),
           statusReason: message.statusReason,
         },
       ];
@@ -1004,6 +1030,9 @@ export function convertSteerMessage(
     attachments: toConversationAttachments(message.attachments),
     initiator: message.initiator,
     senderThreadId: message.senderThreadId,
+    ...(message.senderUserId === undefined
+      ? {}
+      : { senderUserId: message.senderUserId }),
     systemMessageKind: message.systemMessageKind,
     systemMessageSubject: message.systemMessageSubject,
     turnRequest: message.turnRequest,
@@ -1125,8 +1154,33 @@ export function buildPendingSteerMessagesFromEvents(
     rejectedClientRequestById,
   } = resolveSteerRequests(acceptedClientRequestContext, events);
   const pendingSteerMessages: EventProjectionUserMessage[] = [];
+  const returnedClientRequestIds = new Set(
+    [
+      ...orderedEvents,
+      ...acceptedClientRequestContext.rejectedClientRequestEvents,
+    ].flatMap(({ event }) =>
+      event.type === "client/turn/rejected" &&
+      event.reason === TURN_REQUEST_RETURNED_TO_QUEUE_REASON
+        ? [event.requestId]
+        : [],
+    ),
+  );
+
+  const latestTurnRequestSeq = orderedEvents.reduce(
+    (latest, { event, meta }) =>
+      event.type === "client/turn/requested" && !isSteerRequest(event)
+        ? Math.max(latest, meta.seq)
+        : latest,
+    0,
+  );
 
   for (const { event, meta } of orderedEvents) {
+    if (
+      event.type === "client/turn/requested" &&
+      returnedClientRequestIds.has(event.requestId)
+    ) {
+      continue;
+    }
     if (
       event.type === "client/turn/requested" &&
       inWindowRejectedClientRequestIds.has(event.requestId)
@@ -1173,6 +1227,9 @@ export function buildPendingSteerMessagesFromEvents(
           options,
         }),
       );
+      continue;
+    }
+    if (meta.seq < latestTurnRequestSeq) {
       continue;
     }
     const pendingSteers = parsePendingSteersFromClientRequest({

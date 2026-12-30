@@ -206,6 +206,10 @@ Each bundled plugin documents its commands and behavior in its own skill.
 - Inline previews (builtin): shows an HTML page inline in a reply, from a
   fenced `inline-vis` code block or a `::inline-vis{file="demo.html"}`
   folder or thread-storage file; see the `inline-vis` skill.
+- MCP connections (builtin, off by default): connect an MCP server to bb once
+  and agents in any thread can use its tools. Run
+  `bb plugin enable bb--mcp-gateway`, then `bb mcp-gateway add <url>`; see the
+  `mcp-gateway` skill. Disabling it keeps the stored connections.
 - MCP server (builtin, disabled by default): `bb plugin enable bb--mcp` lets
   ChatGPT, Claude, or another MCP client control this bb; an approved app can
   run any `bb` command. `bb mcp status|clients|revoke`; see the `mcp` skill.
@@ -419,7 +423,6 @@ Authoring a plugin
                                  and version floors
   bb plugin graph [--json]       Show active and waiting plugins, and the
                                  services they provide, need and lack
-  bb plugin graph --legacy       Filter to explicit @bb/legacy dependencies
   bb plugin install .            Register the directory in place
   bb plugin dev [path]           Watch sources, rebuild, and reload the
                                  installed plugin on every save
@@ -490,17 +493,16 @@ connected machine and takes the machine ID first.
 
 App entries use definePlugin from @get-bb/plugin/app, with useService,
 useObserve, useMutation, useRefresh and Outlet. bb's components are in
-@get-bb/plugin/ui, and in @get-bb/plugin/experimental-ui while they may still
-change. Services that may still change are in @get-bb/plugin/experimental.
+@get-bb/plugin/ui. bb refuses @get-bb/plugin/bb-only in an installed plugin.
 Test with startPlugin and fakeService from @get-bb/plugin/testing.
 
 Declare @get-bb/plugin in dependencies, because Git installs leave out
 devDependencies, and set engines.bbPluginSdk to >=0.6.330. Doctor, build and
 publish --check test both.
 
-Plugins on the bb.* API and on the @get-bb/plugin-sdk/next preview keep
-working without a rebuild. `bb plugin graph` shows which services every
-server entry provides, needs and lacks; plugins.list in the SDK has the same.
+Plugins on the bb.* API keep working without a rebuild. `bb plugin graph` shows
+which services each server entry on @get-bb/plugin provides, needs and lacks;
+plugins.list in the SDK has the same.
 
 Getting listed on bb-community is self-service; there is no pull request.
 Fill in `bbMarketplace` (a category, recommended; secondaryCategories and

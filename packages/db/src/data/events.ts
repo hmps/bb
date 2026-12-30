@@ -5641,55 +5641,37 @@ export function getLatestThreadStopAim(
   if (!stop) {
     return null;
   }
-  const lastCompletionBeforeStop = db
-    .select({ sequence: events.sequence, turnId: events.turnId })
-    .from(events)
-    .where(
-      and(
-        eq(events.threadId, args.threadId),
-        eq(events.type, "turn/completed"),
-        isNull(events.parentToolCallId),
-        lt(events.sequence, stop.sequence),
-      ),
-    )
-    .orderBy(desc(events.sequence))
-    .limit(1)
-    .get();
-  const lastCompletedTurnStartedAt =
-    lastCompletionBeforeStop?.turnId == null
-      ? 0
-      : (db
-          .select({ sequence: events.sequence })
-          .from(events)
-          .where(
-            and(
-              eq(events.threadId, args.threadId),
-              eq(events.turnId, lastCompletionBeforeStop.turnId),
-              eq(events.type, "turn/started"),
-            ),
-          )
-          .limit(1)
-          .get()?.sequence ?? 0);
-  const latestTurnStartBeforeStop = db
+  const [latestRoot, previousRoot] = db
     .select({ sequence: events.sequence, turnId: events.turnId })
     .from(events)
     .where(
       and(
         eq(events.threadId, args.threadId),
         eq(events.type, "turn/started"),
-        isNull(events.parentToolCallId),
+        isRootTurnStartedEventData,
         lt(events.sequence, stop.sequence),
       ),
     )
     .orderBy(desc(events.sequence))
-    .limit(1)
-    .get();
-  const runningTurnId =
-    latestTurnStartBeforeStop !== undefined &&
-    latestTurnStartBeforeStop.sequence >
-      (lastCompletionBeforeStop?.sequence ?? 0)
-      ? latestTurnStartBeforeStop.turnId
-      : null;
+    .limit(2)
+    .all();
+  const latestRootCompletion =
+    latestRoot?.turnId == null
+      ? undefined
+      : db.get<{ sequence: number | null }>(sql`
+          SELECT MIN(completed.sequence) AS sequence
+          FROM ${events} AS completed
+            INDEXED BY events_thread_turn_type_item_sequence_idx
+          WHERE completed.thread_id = ${args.threadId}
+            AND completed.turn_id = ${latestRoot.turnId}
+            AND completed.type = 'turn/completed'
+        `);
+  const latestRootEnded =
+    latestRootCompletion?.sequence != null &&
+    latestRootCompletion.sequence < stop.sequence;
+  const runningTurnId = latestRootEnded ? null : (latestRoot?.turnId ?? null);
+  const lastEndedRootStartedAt =
+    (latestRootEnded ? latestRoot : previousRoot)?.sequence ?? 0;
   const requestIds = db
     .select({
       requestId: sql<
@@ -5701,7 +5683,7 @@ export function getLatestThreadStopAim(
       and(
         eq(events.threadId, args.threadId),
         eq(events.type, "client/turn/requested"),
-        gt(events.sequence, lastCompletedTurnStartedAt),
+        gt(events.sequence, lastEndedRootStartedAt),
         lt(events.sequence, stop.sequence),
       ),
     )
@@ -5818,6 +5800,20 @@ export function getLastStoredTurnRequestEvent(
       limit: 1,
       order: "newest",
       threadId,
+    })[0] ?? null
+  );
+}
+
+export function getStoredTurnRequestEventBefore(
+  db: DbQueryConnection,
+  args: { beforeSequence: number; threadId: string },
+): StoredTurnRequestEventRow | null {
+  return (
+    listStoredTurnRequestEventRowsByType(db, {
+      filter: sql`candidate.sequence < ${args.beforeSequence}`,
+      limit: 1,
+      order: "newest",
+      threadId: args.threadId,
     })[0] ?? null
   );
 }
@@ -5970,20 +5966,21 @@ export function listOpenBackgroundTaskItemRowsForHost(
   );
 }
 
-export function listOwnerStoppedBackgroundTaskRowsForHost(
+export function listOwnerStoppedBackgroundTaskRowsSinceLastRequestForHost(
   db: DbQueryConnection,
   args: ListOwnerStoppedBackgroundTaskRowsForHostArgs,
 ): OwnerStoppedBackgroundTaskRow[] {
   const completedType =
     "item/backgroundTask/completed" satisfies ThreadEventType;
+  const requestType = "client/turn/requested" satisfies ThreadEventType;
   const rows = db
     .select({
-      data: events.data,
-      itemId: events.itemId,
-      sequence: events.sequence,
-      threadId: events.threadId,
+      data: sql<string>`${events.data}`,
+      itemId: sql<string | null>`${events.itemId}`,
+      sequence: sql<number>`${events.sequence}`,
+      threadId: sql<string>`${events.threadId}`,
     })
-    .from(events)
+    .from(sql`${events} INDEXED BY events_thread_type_sequence_idx`)
     .innerJoin(threads, eq(events.threadId, threads.id))
     .innerJoin(environments, eq(threads.environmentId, environments.id))
     .where(
@@ -5992,8 +5989,14 @@ export function listOwnerStoppedBackgroundTaskRowsForHost(
         inArray(threads.status, ["active", "idle"]),
         isNull(threads.archivedAt),
         isNull(threads.deletedAt),
-        sql`${events.itemKind} = 'backgroundTask'`,
         eq(events.type, completedType),
+        sql`${events.sequence} > COALESCE((
+          SELECT MAX(request.sequence)
+          FROM events request INDEXED BY events_thread_type_sequence_idx
+          WHERE request.thread_id = ${threads.id}
+            AND request.type = ${requestType}
+        ), 0)`,
+        sql`${events.itemKind} = 'backgroundTask'`,
         isNotNull(events.itemId),
         gte(events.createdAt, args.settledSinceMs),
         sql`json_extract(${events.data}, '$.item.ownerStopped') = 1`,

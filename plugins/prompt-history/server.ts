@@ -1,13 +1,12 @@
-import { Threads } from "@get-bb/plugin";
-import { PromptHistory } from "@get-bb/plugin/experimental";
+import { People, Threads, PromptHistory } from "@get-bb/plugin";
 import { definePlugin } from "@get-bb/plugin/server";
-import { Database, ThreadWrites } from "@get-bb/plugin/tables";
+import { Database, ThreadWrites } from "@get-bb/plugin/bb-only/tables";
 import { createHistory } from "./history.js";
 import { HistoryStore } from "./store.js";
 import { entries } from "./table.js";
 
 export default definePlugin({
-  inject: [Database, Threads, ThreadWrites],
+  inject: [Database, People, Threads, ThreadWrites],
   provides: [PromptHistory],
   apply(ctx) {
     const history = createHistory(
@@ -19,6 +18,13 @@ export default definePlugin({
           ctx.log.warn(`could not read the waiting messages: ${String(error)}`);
           return [];
         }
+      },
+      async () => {
+        const person =
+          (await ctx.people.me()) ??
+          (await ctx.people.list()).find(({ isOwner }) => isOwner);
+        if (person === undefined) throw new Error("This bb has no owner");
+        return person;
       },
     );
     ctx.on("thread-writes/messageSent", history.record);

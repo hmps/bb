@@ -11,6 +11,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import * as contract from "../src/index.js";
+import { providerHealthSchema } from "@bb/provider-bridge-protocol";
 import {
   HOST_ARTIFACT_MAX_BYTES,
   HOST_DAEMON_PROTOCOL_VERSION,
@@ -106,6 +107,7 @@ interface OnlineRpcResponseRoundTripCase {
 const ONLINE_RPC_RESPONSE_RESULT_FIXTURES: OnlineRpcResponseResultFixtures = {
   "environment.hook.run": {},
   "environment.hook.cancel": { status: "terminated" },
+  "environment.retire": {},
   "environment.inspect_cleanup": {
     supported: true,
     active: false,
@@ -1128,7 +1130,7 @@ describe("host-daemon command schemas", () => {
   });
 
   it("uses the current host-daemon protocol version", () => {
-    expect(HOST_DAEMON_PROTOCOL_VERSION).toBe(300);
+    expect(HOST_DAEMON_PROTOCOL_VERSION).toBe(301);
     expect(HOST_ARTIFACT_MAX_BYTES).toBe(256 * 1024 * 1024);
   });
 
@@ -1209,7 +1211,8 @@ describe("host-daemon command schemas", () => {
     expect(contract.isCompatibleHostDaemonProtocolVersion(297)).toBe(false);
     expect(contract.isCompatibleHostDaemonProtocolVersion(298)).toBe(false);
     expect(contract.isCompatibleHostDaemonProtocolVersion(299)).toBe(false);
-    expect(contract.isCompatibleHostDaemonProtocolVersion(300)).toBe(true);
+    expect(contract.isCompatibleHostDaemonProtocolVersion(300)).toBe(false);
+    expect(contract.isCompatibleHostDaemonProtocolVersion(301)).toBe(true);
     expect(contract.hostDaemonSupportsDesktopBrokerProof(247)).toBe(false);
     expect(contract.hostDaemonSupportsDesktopBrokerProof(248)).toBe(true);
   });
@@ -3030,6 +3033,7 @@ describe("host-daemon session schemas", () => {
       hostId: "host_123",
       hasMachineCredential: true,
       loadedEnvironments: [],
+      runningTerminalIds: [],
     });
 
     expect(
@@ -3948,5 +3952,32 @@ describe("dynamic tool fields added after protocol 297", () => {
       description: "Docs: Echo text back.",
       inputSchema: { type: "object" },
     });
+  });
+});
+
+describe("the setup plan label added after protocol 297", () => {
+  it("passes through a daemon that does not know it, and is optional for one that does not send it", () => {
+    const health = {
+      status: "ready",
+      statusMessage: null,
+      accountEmail: null,
+      planLabel: null,
+      installedVersion: "1.0.0",
+      minimumSupportedVersion: null,
+      canInstall: false,
+      canUpdate: false,
+      loginCommand: null,
+    };
+    const shipped = providerHealthSchema
+      .omit({ setupPlanLabel: true })
+      .passthrough();
+    expect(shipped.parse({ ...health, setupPlanLabel: "Pro" })).toMatchObject({
+      setupPlanLabel: "Pro",
+    });
+    expect(providerHealthSchema.safeParse(health).success).toBe(true);
+    const previous = { internal_DO_NOT_USE_setupGuidePlanLabel: "Pro" };
+    expect(
+      providerHealthSchema.parse({ ...health, ...previous }),
+    ).toMatchObject(previous);
   });
 });

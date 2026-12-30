@@ -9,9 +9,9 @@ export const experimentKeys = [
   "inlineVisEmbedAssets",
   "replyToThreads",
   "bbHarness",
-  "mcpGateway",
   "sidebarPagination",
   "storedTimeline",
+  "sharing",
 ] as const;
 export const experimentKeySchema = z.enum(experimentKeys);
 export type ExperimentKey = z.infer<typeof experimentKeySchema>;
@@ -19,10 +19,13 @@ export type ExperimentKey = z.infer<typeof experimentKeySchema>;
 export const experimentsSchema = z.record(experimentKeySchema, z.boolean());
 export type Experiments = z.infer<typeof experimentsSchema>;
 
-export const graduatedExperiments = { reasoningSlider: true };
+export const graduatedExperiments = {
+  mcpGateway: true,
+  reasoningSlider: true,
+};
 
 export const reportedExperimentsSchema = z.record(
-  z.enum([...experimentKeys, "reasoningSlider"]),
+  z.enum([...experimentKeys, "mcpGateway", "reasoningSlider"]),
   z.boolean(),
 );
 export type ReportedExperiments = z.infer<typeof reportedExperimentsSchema>;
@@ -42,9 +45,9 @@ export const defaultExperiments: Experiments = {
   inlineVisEmbedAssets: false,
   replyToThreads: false,
   bbHarness: false,
-  mcpGateway: false,
   sidebarPagination: false,
   storedTimeline: false,
+  sharing: false,
 };
 
 export const earlyAdopterExperiments: Experiments = {
@@ -56,7 +59,7 @@ export const earlyAdopterExperiments: Experiments = {
   inlineVisEmbedAssets: true,
   replyToThreads: true,
   bbHarness: true,
-  mcpGateway: true,
   sidebarPagination: true,
   storedTimeline: true,
+  sharing: false,
 };

@@ -1,4 +1,5 @@
 import {
+  getOwnerUserId,
   listQueuedThreadMessages,
   promptHistoryEntries,
   type DbConnection,
@@ -10,7 +11,7 @@ import type {
   MessageSent,
   ThreadRewound,
 } from "@get-bb/plugin-sdk/internal/graph-types";
-import { PromptHistory as Contract } from "@get-bb/plugin/experimental";
+import { PromptHistory as Contract } from "@get-bb/plugin";
 import { openTables } from "@get-bb/plugin/internal/tables";
 import { createHistory } from "bb-plugin-bb--prompt-history/history";
 import { HistoryStore } from "bb-plugin-bb--prompt-history/store";
@@ -38,6 +39,7 @@ export function createTestPromptHistory(db: DbConnection): PromptHistory {
     ),
     async (threadId) =>
       listQueuedThreadMessages(db, threadId).map(toThreadQueuedMessage),
+    async () => ({ id: getOwnerUserId(db), isOwner: true }),
   );
   const onError = (error: unknown) => {
     throw error;

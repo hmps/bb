@@ -158,6 +158,7 @@ import {
 import {
   hasThreadStartTurnRequest,
   listThreadIdsAwaitingTurnRequestAnswers,
+  listThreadIdsWithOverdueUnreadSteers,
   listThreadIdsWithOwedStopForHost,
   listThreadIdsWithTurnRequestsForHost,
   readThreadRunState,
@@ -725,6 +726,11 @@ const RUN_STATE_CASES: readonly QueryCostCase<ThreadsSeed>[] = [
     run: (db) => listThreadIdsAwaitingTurnRequestAnswers(db),
   },
   {
+    name: `${RUN_STATE}#listThreadIdsWithOverdueUnreadSteers`,
+    run: (db) =>
+      listThreadIdsWithOverdueUnreadSteers(db, { before: Date.now() }),
+  },
+  {
     name: `${RUN_STATE}#listThreadIdsWithOwedStopForHost`,
     run: (db, _fixture, seed) =>
       listThreadIdsWithOwedStopForHost(db, { hostId: seed.busiestHostId }),
@@ -1132,6 +1138,8 @@ function promptHistory(db: DbConnection): HistoryStore {
   return store;
 }
 
+const promptHistoryOwner = { id: "usr_owner", isOwner: true };
+
 const PROMPT_HISTORY_CASES: readonly QueryCostCase<ThreadsSeed>[] = [
   {
     prepare: (db) => void promptHistory(db),
@@ -1145,6 +1153,7 @@ const PROMPT_HISTORY_CASES: readonly QueryCostCase<ThreadsSeed>[] = [
         sequence: fixture.latestSequence,
         input: '[{"type":"text","text":"Then update the docs."}]',
         createdAt: Date.now(),
+        userId: null,
       }),
   },
   {
@@ -1162,6 +1171,7 @@ const PROMPT_HISTORY_CASES: readonly QueryCostCase<ThreadsSeed>[] = [
     name: `${PROMPT_HISTORY}#HistoryStore.ofProject`,
     run: (db, _fixture, seed) =>
       promptHistory(db).ofProject(
+        promptHistoryOwner,
         seed.busiestProjectId,
         PROMPT_HISTORY_ENTRY_LIMIT * 2,
       ),
@@ -1171,6 +1181,7 @@ const PROMPT_HISTORY_CASES: readonly QueryCostCase<ThreadsSeed>[] = [
     name: `${PROMPT_HISTORY}#HistoryStore.ofThread`,
     run: (db, fixture) =>
       promptHistory(db).ofThread(
+        promptHistoryOwner,
         fixture.threadId,
         PROMPT_HISTORY_ENTRY_LIMIT * 2,
       ),
@@ -1180,6 +1191,7 @@ const PROMPT_HISTORY_CASES: readonly QueryCostCase<ThreadsSeed>[] = [
     name: `${PROMPT_HISTORY}#HistoryStore.page`,
     run: (db, _fixture, { promptHistoryCursor: at }) =>
       promptHistory(db).page(
+        promptHistoryOwner,
         { createdAt: at.createdAt, sequence: at.requestSequence, id: at.id },
         PROMPT_HISTORY_PAGE_MAX_LIMIT + 1,
       ),

@@ -1,5 +1,5 @@
 import type { PromptHistoryScope } from "@bb/domain";
-import { projects, threads } from "@get-bb/plugin/tables";
+import { projects, threads } from "@get-bb/plugin/bb-only/tables";
 import {
   index,
   integer,
@@ -22,6 +22,7 @@ export const entries = sqliteTable(
     sequence: integer("request_sequence").notNull(),
     input: text("input").notNull(),
     createdAt: integer("created_at").notNull(),
+    userId: text("user_id"),
   },
   (row) => [
     uniqueIndex("prompt_history_entries_thread_request_idx").on(

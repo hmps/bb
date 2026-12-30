@@ -77,6 +77,7 @@ export function createBrowserAutomationCli(deps: {
 }): ReturnType<typeof defineCli> {
   return defineCli({
     name: "browser-automation",
+    access: "everyone",
     summary: "Persistent DevBrowser desktop and headless sessions",
     description:
       "Sessions belong to the thread that opened them. run, pages, and screenshot renew expiry to 30 minutes after use, capped at 8 hours from creation.\nDesktop sessions also expire at their non-renewable control lease/connection deadline (at most 30 minutes).\nlist and live preview do not renew expiry. A stopped or expired session cannot be resumed; open a new one.",
@@ -318,7 +319,7 @@ export function createBrowserAutomationCli(deps: {
       }),
       stop: cliCommand({
         summary:
-          "Cancel queued and running work and release control; open a new session to resume",
+          "Cancel queued and running work and leave desktop tabs to the user; open a new session to resume",
         positionals: [SESSION_POSITIONAL],
         options: { thread: THREAD_OPTION, json: JSON_OPTION },
         run: (input, ctx) =>

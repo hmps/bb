@@ -1003,6 +1003,11 @@ export interface PluginHttpRouteOptions {
    * handler runs.
    */
   experimental_oauthScope?: string;
+  /**
+   * `"everyone"` when others than the owner of this bb may use it. The calls it
+   * makes to bb have the rights of whoever uses it.
+   */
+  access?: "everyone";
 }
 
 export type ExperimentalPluginHttpCaller =
@@ -1040,7 +1045,7 @@ export interface PluginHttp {
   experimental_websocket(
     path: string,
     handler: ExperimentalPluginWebSocketHandler,
-    opts?: { auth?: PluginHttpAuthMode },
+    opts?: { auth?: PluginHttpAuthMode; access?: "everyone" },
   ): void;
 }
 
@@ -1161,7 +1166,15 @@ export type PluginInteractionCancelReason =
   | "timeout";
 
 export type PluginInteractionResult =
-  | { outcome: "submitted"; value: JsonValue }
+  | {
+      outcome: "submitted";
+      value: JsonValue;
+      /**
+       * Who answered. When you send the answer on yourself, do it as them with
+       * `experimental_people.actAs`, or it counts as the owner's.
+       */
+      experimental_personId?: string;
+    }
   | { outcome: "cancelled"; reason: PluginInteractionCancelReason };
 
 /**
@@ -1253,6 +1266,11 @@ export interface PluginCliRegistration {
    * arguments.
    */
   rendersHelp?: boolean;
+  /**
+   * `"everyone"` when others than the owner of this bb may use it. The calls it
+   * makes to bb have the rights of whoever uses it.
+   */
+  access?: "everyone";
   run(
     argv: string[],
     ctx: PluginCliContext,
@@ -1364,15 +1382,21 @@ export interface PluginAgentToolRegistrationBase {
    */
   presentation?: PluginRowPresentation;
   /**
-   * Some agents keep only part of a long tool list (Antigravity caps the total
-   * size of its MCP tool definitions). For those, bb lists only a few tools
-   * directly and serves the rest through `bb_search_tools` and
-   * `bb_call_tool`. Set this for a tool the agent must see without searching,
-   * such as a question tool. Keep it small: bb lists marked tools only while
-   * they fit its direct-listing budget, and defers the rest. Other agents list
-   * every tool either way.
+   * Set this for a tool the agent must see without searching, such as a
+   * question tool. Two agents get only marked tools in full. Antigravity caps
+   * the total size of its MCP tool definitions, so bb serves the rest through
+   * `bb_search_tools` and `bb_call_tool`; keep a marked tool small, because
+   * bb lists marked tools only while they fit its direct-listing budget. Codex
+   * (0.167.0 or newer, with OpenAI's models) gets the rest as one named group
+   * that it searches when it needs a tool. Other agents get every tool either
+   * way.
    */
   experimental_alwaysListed?: boolean;
+  /**
+   * `"everyone"` when others than the owner of this bb may use it. The calls it
+   * makes to bb have the rights of whoever uses it.
+   */
+  access?: "everyone";
 }
 
 /** Stable, plain-data context resolved by the server for one agent session. */
@@ -1530,6 +1554,11 @@ export interface ExperimentalPluginToolSource {
   ): PluginAgentToolResult | Promise<PluginAgentToolResult>;
   /** How the transcript shows a call of any of these tools. */
   presentation?: PluginRowPresentation;
+  /**
+   * `"everyone"` when others than the owner of this bb may use it. The calls it
+   * makes to bb have the rights of whoever uses it.
+   */
+  access?: "everyone";
 }
 
 /**
@@ -2076,7 +2105,15 @@ export interface PluginAgents {
    * A repeated registration within one factory execution is rejected.
    */
   contributeInstructions(
-    provider: (ctx: { threadId: string; projectId: string }) => string | null,
+    provider: (ctx: {
+      threadId: string;
+      projectId: string;
+      /**
+       * Who else can read them. Left out when that is only the owner of the bb.
+       * Experimental: see docs/api_to_audit.md.
+       */
+      experimental_readers?: import("./people.js").InstructionReaders;
+    }) => string | null,
   ): void;
   /**
    * Add HTTP MCP servers to agent sessions. The callback gets the context
@@ -2260,6 +2297,11 @@ export interface PluginMentionProviderRegistration {
    */
   triggers?: readonly PluginMentionTrigger[];
   /**
+   * `"everyone"` when others than the owner of this bb may use it. The calls it
+   * makes to bb have the rights of whoever uses it.
+   */
+  access?: "everyone";
+  /**
    * Runs server-side as the user types after one of this provider's triggers
    * in the composer. Each call is time-boxed (2s) and failure-isolated: a slow
    * or throwing provider contributes an empty list — it can never break the
@@ -2358,13 +2400,27 @@ export interface PluginServerApi {
    * gate's `x-bb-gate-*` verdict on it (`x-bb-gate-auth: session` for the
    * owner's browser, `machine` with `x-bb-gate-machine-id`, or `oauth` with
    * `x-bb-gate-oauth-scope`), and treats a forwarded request without a
-   * verdict as signed out. On any request without the current value, the
+   * verdict as signed out. `account` with `x-bb-gate-account-id` is somebody
+   * else, and `experimental_tunnelAccounts` says whom the gate may let in that
+   * way. On any request without the current value, the
    * server deletes every `x-bb-gate-*` header before routes or plugins see
    * it. Never send the value anywhere but `loopbackBaseUrl`.
    */
   readonly experimental_tunnelMarker: {
     readonly header: string;
     readonly value: string;
+  };
+
+  /**
+   * For the same plugins: the accounts of the people here other than the
+   * owner, and whether an account that nobody here has may come to the join
+   * page. Send the list to the gate at every connect and every
+   * `people/changed`. The server checks each request itself, so a gate that is
+   * late only lets someone knock.
+   */
+  experimental_tunnelAccounts(): {
+    readonly accountIds: readonly string[];
+    readonly acceptsJoins: boolean;
   };
 
   /**
@@ -2577,7 +2633,9 @@ export interface BbPluginApi {
   internal_DO_NOT_USE_recordPluginUse(): void;
   /** Internal: the shells behind bb's terminals, for the plugin that lists them. */
   readonly internal_DO_NOT_USE_terminalShells: import("./terminals.js").TerminalShells;
-  /** Internal: opens this plugin's tables in bb's database. `@get-bb/plugin/tables` has its type. */
+  /** Internal: who uses this bb. `People` from `@get-bb/plugin` is the way to it. */
+  readonly internal_DO_NOT_USE_people: import("./people.js").People;
+  /** Internal: opens this plugin's tables in bb's database. `@get-bb/plugin/bb-only/tables` has its type. */
   readonly internal_DO_NOT_USE_database: object;
   /** Internal: runs a listener inside the transaction that changes a thread. */
   internal_DO_NOT_USE_onThreadWrite(

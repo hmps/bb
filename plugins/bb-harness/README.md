@@ -100,6 +100,12 @@ with a subscription or an API key. There is one set of sign-ins for the whole
 server, sealed in the plugin's data directory; every bb harness thread uses
 them. The models you are signed in to are the ones the model picker offers.
 
+### Google AI Ultra usage
+
+A signed-in Google AI Ultra plan shows in the Provider usage plugin, under
+"bb harness", with how much of the month's quota is used and when it resets
+(`src/google-usage.ts`). Each signed-in account is listed on its own.
+
 ### More than one account
 
 A provider can be signed in to with several accounts, say a work and a
@@ -210,7 +216,9 @@ a minute.
   running turn or opens one. What the script printed before it went to the
   background was in the reply of its call and is not repeated; a long rest
   keeps its start and, mostly, its end. Nothing is sent when the agent already
-  read the result, or when the script was stopped.
+  read the result, or when the script was stopped. An archived thread is told
+  nothing, so no turn opens in it: what its scripts have to say waits until
+  the thread is unarchived.
 - **Tools.** `jobs_list` lists the thread's background scripts,
   `jobs_output` reads what one printed by `offset` and `max_bytes` (with an
   optional short `wait_ms`), and `jobs_stop` stops one. The output is kept
@@ -408,5 +416,13 @@ either.
 - `src/plugin-tools.ts`, `src/attachments.ts`, `src/code-mode.ts`,
   `src/bb-tool.ts`, `src/skill-tool.ts`: other plugins' tools, pictures and
   files, scripts, the bb SDK tool and skills.
+- `src/picture-shrinker.ts`, `src/picture-worker.ts`: a PNG or JPEG a person
+  attaches that is over what the thread's model takes (3.5 MB at most) is made
+  smaller to the limits of a `read`, in a worker thread so that the server
+  keeps answering (`dist/picture-worker.js`, built by
+  `scripts/stage-assets.mjs`). The smaller copy is kept among the project's
+  attachments as `<name>-smaller.jpg` (`.png` when it keeps transparency)
+  and given to the model, which is told
+  the size it was made; the attached file itself is unchanged.
 
 What is not built yet is listed in [GAPS.md](./GAPS.md).

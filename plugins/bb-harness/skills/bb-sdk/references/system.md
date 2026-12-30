@@ -476,18 +476,18 @@ Returns: `UiPreferenceResponse<Key>`
   bbHarness?: boolean;
   compactExpiredCache?: boolean;
   inlineVisEmbedAssets?: boolean;
-  mcpGateway?: boolean;
   performanceDiagnostics?: boolean;
   pluginUpdates?: boolean;
   replyToThreads?: boolean;
   serverMove?: boolean;
   serverRoutes?: boolean;
+  sharing?: boolean;
   sidebarPagination?: boolean;
   storedTimeline?: boolean;
 }
 ```
 
-Returns: `{ compactExpiredCache: boolean; serverMove: boolean; performanceDiagnostics: boolean; pluginUpdates: boolean; serverRoutes: boolean; inlineVisEmbedAssets: boolean; replyToThreads: boolean; bbHarness: boolean; mcpGateway: boolean; sidebarPagination: boolean; storedTimeline: boolean; reasoningSlider:…`
+Returns: `{ sharing: boolean; compactExpiredCache: boolean; serverMove: boolean; performanceDiagnostics: boolean; pluginUpdates: boolean; serverRoutes: boolean; inlineVisEmbedAssets: boolean; replyToThreads: boolean; bbHarness: boolean; sidebarPagination: boolean; storedTimeline: boolean; mcpGateway: boolean…`
 
 ## system.updateGeneralSettings
 
@@ -506,6 +506,10 @@ Returns: `{ compactExpiredCache: boolean; serverMove: boolean; performanceDiagno
   machineGitCredentialsEnabled: boolean;
   machineServerUrl: string | null;
   managedBranchPrefix: string;
+  mutedMcpSignIns?: {
+    providerId: string;
+    server: string;
+  }[];
   onboardingCompletedAt?: string | null;
   providerCompletedTurnDisplay: { [key: string]: unknown };
   providerOrder: string[];
@@ -531,6 +535,10 @@ Returns: `{ compactExpiredCache: boolean; serverMove: boolean; performanceDiagno
   machineGitCredentialsEnabled: boolean;
   machineServerUrl: string | null;
   managedBranchPrefix: string;
+  mutedMcpSignIns?: {
+    providerId: string;
+    server: string;
+  }[];
   onboardingCompletedAt?: string | null;
   providerCompletedTurnDisplay: { [key: string]: unknown };
   providerOrder: string[];

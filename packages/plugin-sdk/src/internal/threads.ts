@@ -8,12 +8,7 @@ import type {
   Threads,
 } from "../threads.js";
 import { scoped } from "../service.js";
-import {
-  legacyHandles,
-  listen,
-  resourceId,
-  type ResolveSdk,
-} from "./resources.js";
+import { listen, resourceId, type ResolveSdk } from "./resources.js";
 
 type Api = PluginBbSdk["threads"];
 type Read = { signal?: AbortSignal };
@@ -37,7 +32,6 @@ function parts(input: ThreadInput) {
 export function threadService(
   sdk: ResolveSdk,
   lifetime: AbortSignal,
-  direct: boolean,
   server: ThreadServerParts,
 ): Threads {
   function api() {
@@ -48,10 +42,7 @@ export function threadService(
     return { ...options, signal: scoped(lifetime, options) };
   }
   function created(initial: CreatedThread["initial"]): CreatedThread {
-    lifetime.throwIfAborted();
-    return direct
-      ? { id: resourceId(initial.id), initial }
-      : { ...methods.byId(initial.id), initial };
+    return { id: resourceId(initial.id), initial };
   }
   function request<T extends Read | undefined>(threadId: string, options: T) {
     return { ...read(options), threadId: resourceId(threadId) };
@@ -293,9 +284,10 @@ export function threadService(
       async outline(threadId, options) {
         return api().conversationOutline(request(threadId, options));
       },
-      async turnSummary(threadId, options) {
-        return api().timelineTurnSummaryDetails(request(threadId, options));
-      },
+      turnSummary: (async (threadId, options) =>
+        api().timelineTurnSummaryDetails(
+          request(threadId, options),
+        )) as ThreadOperations["timeline"]["turnSummary"],
     },
     storage: {
       async location(threadId, options) {
@@ -357,7 +349,6 @@ export function threadService(
         }),
     },
   };
-  const methods = legacyHandles(operations);
   function listQueue(
     id: string,
     options?: Read,
@@ -406,7 +397,7 @@ export function threadService(
     },
   };
   return {
-    ...(direct ? operations : methods),
+    ...operations,
     onChange(listener, options) {
       return listen(lifetime, options, listener, (callback) =>
         sdk().subscribe({

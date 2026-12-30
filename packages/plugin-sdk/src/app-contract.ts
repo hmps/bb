@@ -978,8 +978,16 @@ export interface PluginHomepageSectionRegistration {
 }
 
 export interface PluginSettingsSectionRegistration {
-  /** Render on Mobile settings instead of the plugin configuration page. */
-  experimental_page?: "mobile";
+  /**
+   * Render on bb's Mobile or People settings instead of the plugin
+   * configuration page.
+   */
+  experimental_page?: "mobile" | "people";
+  /**
+   * Who sees the section when several people use a bb. Omitted, only its owner
+   * does, as with a method that doesn't say who may call it.
+   */
+  experimental_access?: "everyone";
   /** Unique within the plugin; letters, digits, `-`, `_`. */
   id: string;
   /** Optional host-rendered section heading. */
@@ -1702,6 +1710,13 @@ export interface PluginSidebarThread {
    * as {@link ExperimentalThread}'s `workEnvironmentIds`.
    */
   experimental_workEnvironmentIds: readonly string[];
+  /**
+   * The model the thread's next turn uses: the one chosen for the thread,
+   * else the one its last turn asked for. The id is as the provider names it,
+   * such as `anthropic/claude-sonnet-4-5`. Null before the first turn; left
+   * out by a bb older than SDK 0.6.349.
+   */
+  experimental_model?: string | null;
   /**
    * The machine this thread's work runs on, with the name resolved for you.
    * Null when the thread has no environment yet, or when its host is not in
@@ -3604,8 +3619,8 @@ export interface ExperimentalTerminalRendererProps {
  * a terminal that is starting or gone.
  *
  * Exclusive (see "Exclusive slots" in the Plugin Guide); the user's pick is
- * `terminal.provider`, which can also choose bb's own terminal
- * (`__builtin__`). A component that crashes is replaced by bb's own.
+ * `terminal.provider`. bb's own terminal is the bundled Terminals plugin, which
+ * takes over when another plugin's component crashes.
  */
 export interface ExperimentalTerminalRendererRegistration {
   /** Unique within the plugin; letters, digits, `-`, `_`. */
@@ -4897,8 +4912,18 @@ export interface PluginProviderIconRegistration {
    * id. Letters, digits, `-`, `_`.
    */
   providerId: string;
-  /** Inline, theme-aware mark. Receives the host's sizing/color className. */
-  icon: ComponentType<{ className?: string }>;
+  /**
+   * Inline, theme-aware mark. Receives the host's sizing/color className, and
+   * `model` where bb draws it for one thread: the id of the model that
+   * thread's next turn uses, as the provider names it. Draw the provider's
+   * own mark when `model` is missing or not one you know.
+   */
+  icon: ComponentType<{ className?: string; model?: string }>;
+  /**
+   * What the mark for `model` adds to the provider's name, such as
+   * `"Claude"`, for its accessible name and tooltip. Null adds nothing.
+   */
+  modelLabel?(model: string): string | null;
 }
 
 /**
@@ -5405,9 +5430,21 @@ export interface ExperimentalProviderIconProps {
   };
   /** Used when no artwork is available; defaults to Code. */
   fallback?: string;
+  /**
+   * The model of the thread the mark stands for. A plugin's own icon can draw
+   * itself differently for it; declared artwork ignores it.
+   */
+  model?: string | null;
   className?: string;
   "aria-hidden"?: boolean | "true" | "false";
   "aria-label"?: string;
+}
+
+/** What {@link PluginSdkApp.experimental_useProviderIconLabel} names. */
+export interface ExperimentalProviderIconLabelInput {
+  providerKind: PluginProviderIconRegistration["providerKind"];
+  provider: { id: string; displayName: string };
+  model?: string | null;
 }
 
 /**
@@ -6802,6 +6839,7 @@ export type ExperimentalSettingsSection =
   | "machines"
   | "mobile"
   | "devices"
+  | "people"
   | "environment-variables"
   | "updates"
   | "plugins"
@@ -7187,6 +7225,14 @@ export interface PluginSdkApp {
    * fall back to declared artwork. Logo assets render as currentColor masks.
    */
   experimental_ProviderIcon: ComponentType<ExperimentalProviderIconProps>;
+  /**
+   * The text for a mark drawn with `model`: the provider's name, then what the
+   * plugin that draws the mark calls it for that model, as in
+   * `"bb harness, Claude"`. Just the name when no plugin adds anything.
+   */
+  experimental_useProviderIconLabel(
+    input: ExperimentalProviderIconLabelInput,
+  ): string;
   definePluginApp(setup: PluginAppSetup): PluginAppDefinition;
   useRpc<
     Contract extends PluginRpcContract = PluginRpcContract,

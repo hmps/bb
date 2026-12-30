@@ -329,6 +329,7 @@ function buildRealBuiltInTools(): {
     notices: {
       deliver: () => Promise.resolve(),
       busy: () => Promise.resolve(false),
+      held: () => false,
     },
     views: { show: () => Promise.resolve() },
   });
@@ -342,6 +343,7 @@ function buildRealBuiltInTools(): {
   });
   const skillTool = createSkillTool({
     enabled: () => true,
+    threadOf: async () => undefined,
     skills: () => ({
       list: () => Promise.resolve({ skills: [] }),
       getContent: () => Promise.resolve({ content: "" }),

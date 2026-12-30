@@ -5,6 +5,7 @@ import {
   ThreadListVisibilityMenuItems,
   type ThreadListVisibilityGroup,
 } from "./ThreadListVisibility.js";
+import { ArchivedThreadsSection } from "./ArchivedThreadsSection.js";
 import { SidebarDraftPresenceSync } from "./sidebarDraftPresence.js";
 import {
   memo,
@@ -20,10 +21,15 @@ import {
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { toast } from "sonner";
 import type { SidebarThread } from "../model/sidebar-thread.js";
-import { useProviders } from "@get-bb/plugin/experimental-ui";
-import { Composer, Hosts, Threads } from "@get-bb/plugin";
-import { useService } from "@get-bb/plugin/app";
-import { ThreadSections } from "@get-bb/plugin/experimental";
+import type { ProvidersState } from "@get-bb/plugin/ui";
+import {
+  Composer,
+  Hosts,
+  Providers,
+  Threads,
+  ThreadSections,
+} from "@get-bb/plugin";
+import { useObserve, useService } from "@get-bb/plugin/app";
 import {
   SidebarRenameProvider,
   useSidebarRename,
@@ -132,6 +138,7 @@ export interface ProjectListProps {
 }
 
 interface ProjectListShellProps {
+  footer?: ReactNode;
   children: ReactNode;
 }
 
@@ -368,11 +375,15 @@ function ProjectListNavigationLoadingRow({
   );
 }
 
-export function ProjectListShell({ children }: ProjectListShellProps) {
+export function ProjectListShell({ children, footer }: ProjectListShellProps) {
   return (
     <ThreadRowNavigationProvider>
-      <SidebarStickyStack data-sidebar-sticky-density="compact-actions">
+      <SidebarStickyStack
+        data-sidebar-sticky-density="compact-actions"
+        className="grow"
+      >
         <SidebarGroupContent>{children}</SidebarGroupContent>
+        {footer}
       </SidebarStickyStack>
     </ThreadRowNavigationProvider>
   );
@@ -1293,6 +1304,8 @@ export function MachineModeSections({
   );
 }
 
+const NO_PROVIDERS: ProvidersState["providers"] = [];
+
 function toThreadListStatus(
   status: ReturnType<typeof useSidebarData>["status"],
 ): ThreadListStatus {
@@ -1306,13 +1319,13 @@ function ProjectListComponent({
   const threadCalls = useService(Threads);
   const threadSections = useService(ThreadSections);
   const composer = useService(Composer);
-  const { providers } = useProviders();
+  const providers =
+    useObserve(useService(Providers).observe()).data ?? NO_PROVIDERS;
   const {
     status,
     sections,
     projects,
     personalProject,
-    archived,
     page,
     projectNamesById,
   } = useSidebarData();
@@ -1483,7 +1496,7 @@ function ProjectListComponent({
     setIsDeleteThreadSectionPending(true);
     sectionDeleteDialog.onClose();
     void threadSections
-      .delete({ id: section.id })
+      .delete(section.id)
       .then(() => sectionDeleteDialog.onClose())
       .catch((error: unknown) => {
         toast.error(
@@ -1717,7 +1730,18 @@ function ProjectListComponent({
         isCreatingSection: isCreateThreadSectionPending,
       }}
     >
-      <ProjectListShell>
+      <ProjectListShell
+        footer={
+          <ArchivedThreadsSection
+            selectedThreadId={selectedThreadId}
+            collapsedThreadIds={collapsedThreadIds}
+            collapsedEnvironmentIds={collapsedEnvironmentIds}
+            onProjectSelect={onProjectSelect}
+            onToggleThreadCollapsed={toggleThreadCollapsed}
+            onToggleEnvironmentCollapsed={toggleEnvironmentCollapsed}
+          />
+        }
+      >
         <SidebarDraftPresenceSync threads={threads} />
         <ActiveSidebarModeSections
           mode={organizationMode}
@@ -1824,32 +1848,6 @@ function ProjectListComponent({
                 ? "Retry loading"
                 : "Load more threads"}
           </Button>
-        )}
-        {archived !== null && (
-          <>
-            {status === "ready" && archived.status !== "ready" && (
-              <div role="status">
-                {archived.status === "error"
-                  ? "Archived threads unavailable"
-                  : "Loading archived threads…"}
-              </div>
-            )}
-            {archived.hasNextPage && (
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={archived.isFetchingNextPage}
-                onClick={() => void archived.fetchNextPage()}
-                aria-label="Load more archived threads"
-              >
-                {archived.isFetchingNextPage
-                  ? "Loading…"
-                  : archived.isFetchNextPageError
-                    ? "Retry loading"
-                    : "Show more"}
-              </Button>
-            )}
-          </>
         )}
       </ProjectListShell>
       {sectionCreateDialog}

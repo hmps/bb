@@ -58,6 +58,7 @@ import type {
 } from "../../services/threads/timeline-pagination.js";
 import {
   createThreadTimelineWindows,
+  readsKeptRows,
   resolveThreadCompletedTurnDisplay,
   resolveThreadProviderDisplayName,
 } from "../../services/threads/thread-timeline-windows.js";
@@ -79,6 +80,7 @@ import {
   THREAD_STORAGE_PATH_LIST_INCLUDE_HIDDEN,
 } from "../path-list-policy.js";
 import { parseFileListLimit } from "../file-list-query.js";
+import { runForCaller } from "../../services/plugins/plugin-actor.js";
 import { createThreadDerivedCache } from "../../services/threads/thread-derived-cache.js";
 import { toThreadResponseFromThread } from "../../services/threads/thread-runtime-display.js";
 
@@ -184,13 +186,29 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
     };
   };
 
+  const requireCaughtUpThread = async (
+    threadId: string,
+    usesKeptRows: boolean,
+  ): Promise<Thread> => {
+    const thread = requirePublicThread(deps.db, threadId);
+    const catchingUp = usesKeptRows
+      ? deps.storedTimelines.catchUp(threadId)
+      : null;
+    if (catchingUp === null) return thread;
+    await catchingUp;
+    return requirePublicThread(deps.db, threadId);
+  };
+
+  const conversationUsesKeptRows = () =>
+    !getAppSettings(deps.db).showDiagnosticEvents;
+
   const answerFromKeptRows = <T>(
     thread: Thread,
     answerFrom: (rows: TimelineRowSource) => T,
   ): T | null =>
-    getAppSettings(deps.db).showDiagnosticEvents
-      ? null
-      : deps.storedTimelines.answer(thread, answerFrom);
+    conversationUsesKeptRows()
+      ? deps.storedTimelines.answer(thread, answerFrom)
+      : null;
 
   get(routes.pluginMetadata.get, (context, query) => {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
@@ -254,23 +272,29 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
     );
   });
 
-  get(routes.timeline, (context, query) => {
-    const thread = requirePublicThread(deps.db, context.req.param("id"));
+  get(routes.timeline, async (context, query) => {
+    const shape = {
+      deferContent: query.deferContent === "true",
+      includeNestedRows: query.includeNestedRows === "true",
+    };
+    const thread = await requireCaughtUpThread(
+      context.req.param("id"),
+      readsKeptRows(shape),
+    );
     return context.json(
       timelineWindows.read(
         thread,
-        {
-          deferContent: query.deferContent === "true",
-          includeNestedRows: query.includeNestedRows === "true",
-          page: parseThreadTimelinePage(query),
-        },
+        { ...shape, page: parseThreadTimelinePage(query) },
         query.afterTag,
       ),
     );
   });
 
-  get(routes.conversationOutline, (context, query) => {
-    const thread = requirePublicThread(deps.db, context.req.param("id"));
+  get(routes.conversationOutline, async (context, query) => {
+    const thread = await requireCaughtUpThread(
+      context.req.param("id"),
+      conversationUsesKeptRows(),
+    );
     const selectItems = (items: ThreadConversationOutlineResponse["items"]) =>
       query.role === undefined
         ? items
@@ -321,8 +345,11 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
     return context.json({ items: selectItems(items), maxSeq });
   });
 
-  get(routes.message, (context, query) => {
-    const thread = requirePublicThread(deps.db, context.req.param("id"));
+  get(routes.message, async (context, query) => {
+    const thread = await requireCaughtUpThread(
+      context.req.param("id"),
+      conversationUsesKeptRows(),
+    );
     const seq = context.req.param("seq");
     if (!/^\d+$/.test(seq)) {
       throw new ApiError(
@@ -347,10 +374,13 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
     );
   });
 
-  get(routes.timelineTurnSummaryDetails, (context, query) => {
-    const thread = requirePublicThread(deps.db, context.req.param("id"));
-    const settings = getAppSettings(deps.db);
+  get(routes.timelineTurnSummaryDetails, async (context, query) => {
     const deferContent = query.deferContent === "true";
+    const thread = await requireCaughtUpThread(
+      context.req.param("id"),
+      deferContent,
+    );
+    const settings = getAppSettings(deps.db);
     const selection = {
       itemId: query.itemId ?? null,
       sourceSeqEnd: parseInteger(query.sourceSeqEnd, "sourceSeqEnd"),
@@ -409,9 +439,11 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
     });
 
     return context.json(
-      await deps.promptHistory.use<PromptHistoryEntry[]>(
-        (history) => history.ofThread(threadId, { limit }),
-        () => [],
+      await runForCaller(context, () =>
+        deps.promptHistory.use<PromptHistoryEntry[]>(
+          (history) => history.ofThread(threadId, { limit }),
+          () => [],
+        ),
       ),
     );
   });

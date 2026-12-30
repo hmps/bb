@@ -1,4 +1,6 @@
 export {
+  type AccessRule,
+  type AccessRole,
   defineService,
   method,
   state,
@@ -29,7 +31,7 @@ export {
   type ReplacementProps,
   type Slot,
   type State,
-  type StreamSnapshot,
+  type Snapshot,
 } from "./contract.js";
 export {
   Agents,
@@ -41,6 +43,7 @@ export {
   Http,
   Interactions,
   Mentions,
+  People,
   Preferences,
   Projects,
   Providers,
@@ -50,6 +53,16 @@ export {
   Terminals,
   Threads,
   Workspace,
+  type Person,
+  type Place,
   type StorageApi,
 } from "./core.js";
+export * from "./services.js";
 export { Composer, Navigate, Shell, ThreadsView } from "./shell.js";
+export {
+  matchFileName,
+  sliceUtf16Head,
+  sliceUtf16Tail,
+  threadDisplayTitle,
+  type ThreadDisplayTitleInput,
+} from "@get-bb/plugin-sdk/internal/text";

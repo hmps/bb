@@ -1,20 +1,18 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import {
   Agents,
   Environments,
   Hosts,
+  People,
   Providers,
   Storage,
   Threads,
-} from "@get-bb/plugin";
-import {
-  AgentSkills,
   AiServices,
-  Plugins,
-  Sdk,
   Skills,
-} from "@get-bb/plugin/experimental";
+} from "@get-bb/plugin";
+import { AgentSkills, Sdk } from "@get-bb/plugin/bb-only";
 import { definePlugin, type ServerContext } from "@get-bb/plugin/server";
 import { aiServiceDeclaration } from "./src/ai-service.js";
 import { createAttachments } from "./src/attachments.js";
@@ -35,6 +33,9 @@ import {
   type Rest,
 } from "./src/idle-compaction.js";
 import { createEchoModels } from "./src/echo-model.js";
+import { PoolRoute } from "bb-plugin-account-pool/contract";
+import { UsageSources } from "bb-plugin-bb--provider-usage/contract";
+import { createGoogleUsage } from "./src/google-usage.js";
 import { followCatalog, liveCatalog } from "./src/remote-catalog.js";
 import { createAgentModels } from "./src/models.js";
 import { accountPoolFrom } from "./src/sign-ins/account-pool.js";
@@ -60,15 +61,20 @@ import {
   toCodeMode,
 } from "./src/code-mode.js";
 import { createNestedCalls, parentCallIdOf } from "./src/nested-calls.js";
+import {
+  createPictureShrinker,
+  pictureWorkerUrl,
+} from "./src/picture-shrinker.js";
 import { createJobTools } from "./src/job-tools.js";
 import { createScriptJobs } from "./src/script-jobs.js";
 import { createScriptOutputs } from "./src/script-outputs.js";
 import { createScriptSpool } from "./src/script-spool.js";
 import { createPluginTools } from "./src/plugin-tools.js";
 import { createPromptSections } from "./src/prompt-sections.js";
+import { pictureSight } from "./src/read-pictures.js";
 import { createShownPictures } from "./src/shown-pictures.js";
 import { createSkillTool } from "./src/skill-tool.js";
-import { waitTool, type AgentTool } from "./src/tools.js";
+import { asAgentOf, waitTool, type AgentTool } from "./src/tools.js";
 import { createWebSearchTool } from "./src/web-search.js";
 
 const SCRIPT_JOBS_DIRECTORY = "script-jobs";
@@ -79,14 +85,14 @@ const inject = [
   Environments,
   Hosts,
   MachineHost,
-  Plugins,
+  People,
   Providers,
   Sdk,
   Skills,
   Storage,
   Threads,
 ] as const;
-const optional = [AgentSkills, AiServices] as const;
+const optional = [AgentSkills, AiServices, PoolRoute, UsageSources] as const;
 const provides = [SignInsService] as const;
 const settings = { ...codeModeSettings, ...idleCompactionSettings } as const;
 
@@ -113,7 +119,17 @@ function apply(
   }));
   const directory = ctx.storage.directory();
   const echo = createEchoModels();
-  const machines = createMachines(() => ctx.hosts.list());
+  const machines = createMachines(async () => {
+    const all = await ctx.hosts.list();
+    if ((await ctx.people.role("bb")) === "admin") return all;
+    const roles = await Promise.all(
+      all.map(({ id }) => ctx.people.role({ machine: id })),
+    );
+    return all.filter((_, index) => {
+      const role = roles[index];
+      return role === "editor" || role === "admin";
+    });
+  });
   const log = (message: string, detail?: unknown): void => {
     ctx.log.warn(
       detail === undefined
@@ -127,7 +143,7 @@ function apply(
     directory,
     agentName: "bb",
     log,
-    accountPool: accountPoolFrom(ctx.plugins),
+    accountPool: accountPoolFrom(ctx),
   });
   const provided = ctx.provide(SignInsService, signInsService(signIns));
   signIns.store.onChange(() => provided.refreshTags([SIGN_INS_TAG]));
@@ -139,6 +155,15 @@ function apply(
   });
   ctx.inject([AiServices], ({ aiServices }) => {
     aiServices.register(aiServiceDeclaration(agentModels));
+  });
+  const googleUsage = createGoogleUsage({
+    store: signIns.store,
+    credentialOfAccount: agentModels.credentialOfAccount,
+    fetch: (url, init) => (testSeam().fetch ?? fetch)(url, init),
+  });
+  ctx.inject([UsageSources], (child) => {
+    child.on("bb--provider-usage/list", googleUsage.list);
+    child.on("bb--provider-usage/read", googleUsage.read);
   });
   const stops = createStopLedger();
   const readIdleTokens = async (): Promise<number> =>
@@ -202,6 +227,13 @@ function apply(
           [...bridges].some((bridge) => bridge.working(threadId))
         );
       },
+      held: async (conversationId) => {
+        const threadId = await threadOf(conversationId);
+        return (
+          threadId !== undefined &&
+          (await ctx.threads.get(threadId)).archivedAt !== null
+        );
+      },
     },
     views: {
       show: async (conversationId, view, opening) => {
@@ -233,9 +265,13 @@ function apply(
     outputs,
     maxWorkers: () => scriptWorkers,
   });
+  const pictureShrinker = createPictureShrinker(
+    pictureWorkerUrl(dirname(fileURLToPath(import.meta.url))),
+  );
   const attachments = createAttachments({
     threadOf: (conversationId) => threadOf(conversationId),
-    models: () => agentModels.models,
+    sight: (model) => pictureSight(agentModels.models, model),
+    shrink: (bytes, limits) => pictureShrinker.shrink(bytes, limits),
   });
   const machineTools = createMachineTools({
     attachments,
@@ -300,6 +336,7 @@ function apply(
   const skillTool = createSkillTool({
     enabled: () => agentsGetSkills,
     skills: () => ctx.skills,
+    threadOf,
     projectOf: async (conversationId) => {
       const threadId = await threadOf(conversationId);
       return threadId === undefined
@@ -322,7 +359,10 @@ function apply(
     outputs.tool,
     bbTool,
     skillTool,
-  ];
+  ].map((entry) => ({
+    ...entry,
+    tool: asAgentOf(threadOf, ctx.people.actAs, entry.tool),
+  }));
   const shownPictures = createShownPictures({
     write: (conversationId, picture) =>
       attachments.write(conversationId, picture),
@@ -366,6 +406,17 @@ function apply(
         }),
       ),
     );
+  });
+  ctx.on("threads/unarchived", async ({ thread }) => {
+    if (thread.providerId !== providerDeclaration.id) {
+      return;
+    }
+    for (const harness of harnesses) {
+      const conversation = await harness.conversationOf(thread.id);
+      if (conversation !== undefined) {
+        jobs.tellHeld(conversation.id);
+      }
+    }
   });
   const registered = ctx.providers.register({
     ...providerDeclaration,
@@ -509,5 +560,6 @@ function apply(
     registered.dispose();
     jobs.dispose();
     void codeMode.close().catch(() => undefined);
+    void pictureShrinker.close().catch(() => undefined);
   });
 }
