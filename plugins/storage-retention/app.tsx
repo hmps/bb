@@ -1,4 +1,12 @@
-import { Hosts, Navigate, Shell, System, type Client } from "@get-bb/plugin";
+import {
+  Device,
+  Ui,
+  Hosts,
+  Navigate,
+  Shell,
+  System,
+  type Client,
+} from "@get-bb/plugin";
 import {
   definePlugin,
   useEvent,
@@ -16,12 +24,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  Icon as PluginIcon,
-  copyToClipboard,
-  useRealtimeConnectionState,
-  type NavPanelProps,
-} from "@get-bb/plugin/ui";
+import { type NavPanelProps } from "@get-bb/plugin/ui";
 import { DatabaseRestoreIcon } from "./icons/database-restore.js";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -494,7 +497,7 @@ function StorageView(props: NavPanelProps & { retryPolicy: () => void }) {
     }, 200);
     return () => clearTimeout(timer);
   }, [retention, coldStorageChanges]);
-  const connection = useRealtimeConnectionState();
+  const connection = Shell.useConnection();
   const previousConnection = useRef(connection);
   useEffect(() => {
     const previous = previousConnection.current;
@@ -1000,7 +1003,7 @@ function StoragePage({
             )}
             {!report ? (
               <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border px-6 py-12 text-center">
-                <PluginIcon
+                <Ui.Icon
                   name="DatabaseRestore"
                   className="size-8 text-muted-foreground"
                 />
@@ -3084,8 +3087,9 @@ function DeveloperStorage({
       if (!next.delete(title)) next.add(title);
       return next;
     });
+  const device = useService(Device);
   const copyPath = async (value: string, label: string) => {
-    if (await copyToClipboard({ text: value })) {
+    if (await device.copyToClipboard({ text: value })) {
       setCopyStatus({ text: `${label} copied`, failed: false });
     } else {
       setCopyStatus({
@@ -3484,7 +3488,7 @@ function StorageBreakdown({
 }
 
 export default definePlugin({
-  inject: [Hosts, Navigate, Retention, Shell, System],
+  inject: [Device, Ui, Hosts, Navigate, Retention, Shell, System],
   apply(ctx) {
     ctx.shell.icon.add({
       name: "DatabaseRestore",

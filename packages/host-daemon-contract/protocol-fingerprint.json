@@ -1,5 +1,10 @@
 {
   "protocolVersion": 301,
-  "sha256": "576442054fd56dced3d8b94d39737ef62d61ab335c72f09c5b3f13fef2a6a656",
-  "compatibleChanges": []
+  "sha256": "e6dcea7c1ef5a0486d90c6887f4a2a813bdc1a8c19f1f96c296716f2954f21c1",
+  "compatibleChanges": [
+    {
+      "sha256": "e6dcea7c1ef5a0486d90c6887f4a2a813bdc1a8c19f1f96c296716f2954f21c1",
+      "reason": "Event policy and receipt frames require a daemon opt-in header. daemon-session-resume.test.ts keeps legacy daemons on HTTP with no new frames when enabled; server-connection.test.ts keeps event batches off until policy arrives."
+    }
+  ]
 }

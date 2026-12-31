@@ -6,7 +6,7 @@
   "description": "Give your agents skills, and see and manage them in bb.",
   "engines": {
     "bb": ">=0.0",
-    "bbPluginSdk": ">=0.6.335"
+    "bbPluginSdk": ">=0.6.354"
   },
   "bb": {
     "name": "Skills",
@@ -20,10 +20,7 @@
   "exports": {
     "./agent-skills": "./agent-skills.ts",
     "./contract": "./contract.ts",
-    "./create-skill": "./create-skill.tsx",
-    "./detail-view": "./SkillDetailView.tsx",
-    "./edit-prompt": "./edit-prompt.ts",
-    "./skill-file": "./skill-file.tsx"
+    "./edit-prompt": "./edit-prompt.ts"
   },
   "keywords": [
     "bb-plugin"

@@ -12,6 +12,9 @@ import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 import ts from "typescript";
 
 const plainFields = "the fields have no experimental_ in their names";
+const serviceMembers = "a service can also have components and hooks";
+/** What `@get-bb/plugin/ui` had before bb's services had components and hooks. */
+const nowInServices = `BranchPicker CollapsibleStackCard ComposerRoot DetailRow Diff FailedVoiceRecordings FileLink FilePreview FollowUpComposer Icon ImageLightbox InfoList InfoListRow InfoSection Markdown NewThreadComposer PanelTabIcon PermissionModePicker PluginIcon PromptMentionIcon ProviderIcon ProviderModelPicker ShortcutHint SidebarNavigationIcon SourceCode ThreadActionsContextMenu ThreadActionsMenu ThreadChat ThreadContextCardRow ThreadInfo ThreadInfoEnvironmentRows ThreadRowMetadata ThreadStatusGlyph ThreadTitle ThreadTitleText UrlLink VoiceInputButton VoiceInputTextarea VoiceRecordingBar WideBlock copyToClipboard getApplicationLinkApprovals hasServers revokeApplicationLinkApproval saveFile showErrorToast useActiveComposer useAppPanel useArchiveEnvironmentThreads useBbContext useBranches useCanOpenFileExternally useCheckoutState useCodeTheme useCommandShortcut useComposer useComposerCommandSearch useComposerContributions useComposerMentionSearch useComposerRenderer useComposers useConversationOutline useEnvironment useEnvironmentProviders useExperiment useFixedTabTarget usePanelTabs usePluginId useProviderIconLabel useQuestionFormHost useRealtimeConnectionState useServers useSettings useSidebarNavigation useSidebarNavigationSplit useSidebarSplitLayout useSidebarThreadDraft useSidebarThreadDraftIds useSidebarThreadRowStatus useSidebarThreadRowStatuses useSidebarThreadShortcut useSidebarThreadSplit useSidebarThreads useTabVisible useThreadActionRegistrations useThreadActions useThreadExtensionState useThreadStorageFiles useThreadTitleDisplayText useTimelineViewport`;
 const accessProblems =
   "problem can also say that sharing is off or that the person was removed";
 const oneSnapshot =
@@ -35,6 +38,14 @@ const api = {
   types: (scope) => `${scope}/plugin/dist/contract`,
   // What changed on purpose after a preview. A released 1.0 gets no exceptions.
   accepted: {
+    ...Object.fromEntries(
+      nowInServices
+        .split(" ")
+        .map((name) => [
+          `@get-bb/plugin/ui: ${name}`,
+          "one of bb's services has it, such as Ui",
+        ]),
+    ),
     "app.Shell":
       "a tab's action gets its own input, and bb's services from ctx",
     "@get-bb/plugin/server: matchFileName": "it is in @get-bb/plugin",
@@ -42,6 +53,10 @@ const api = {
     "@get-bb/plugin/server: threadDisplayTitle": "it is in @get-bb/plugin",
     "@get-bb/plugin/host: sliceUtf16Head": "it is in @get-bb/plugin",
     "@get-bb/plugin/host: sliceUtf16Tail": "it is in @get-bb/plugin",
+    "@get-bb/plugin/ui: ImportedMessageProps":
+      "agentPresentation.message receives AgentMessageProps for both roles",
+    "app.Shell.agentPresentation.add":
+      "message now receives Original and messageSeq instead of a separate importedContent renderer",
     "app.Shell.newThreadPanelAction": "shell.tab does the same",
     "app.ThreadsView": "threadsView.contextItem took the place of three slots",
     "app.ThreadsView.contextSegment": "threadsView.contextItem does the same",
@@ -64,6 +79,10 @@ const api = {
     "app.Threads": plainFields,
     "app.ThreadsView.messageAction.add": plainFields,
     "app.ThreadsView.rowMetadata.add": plainFields,
+    "server.Plugins.listServices": serviceMembers,
+    "server.Plugins.chooseService": serviceMembers,
+    "app.Plugins.listServices": serviceMembers,
+    "app.Plugins.chooseService": serviceMembers,
     "@get-bb/plugin: StreamSnapshot": "it is called Snapshot",
     "app.Environments": oneSnapshot,
     "app.Environments.observe().getSnapshot": oneSnapshot,
@@ -289,6 +308,7 @@ type Contracts = ${services(side)
 type Named = { [K in keyof Contracts as Contracts[K] extends Service ? K : never]: Contracts[K] };
 export type Server = { [K in keyof Named]: Named[K] extends Service<string, infer _M, "server"> ? Client<Named[K]> : {} };
 export type App = { [K in keyof Named]: Client<Named[K], "app"> };
+export type Parts = { [K in keyof Named]: { [P in keyof Named[K] as Named[K][P] extends (...args: never[]) => unknown ? P : never]: Named[K][P] } };
 type In<S> = S extends { readonly "~standard": { readonly types?: infer T } } ? NonNullable<T> extends { readonly input: infer I } ? I : never : never;
 type Out<S> = S extends { readonly "~standard": { readonly types?: infer T } } ? NonNullable<T> extends { readonly output: infer O } ? O : never : never;
 type Handler<E> = E extends { member: infer M } ? M extends NativeEvent<infer F> | NativeHook<infer F> ? F : M extends Event<infer P> ? (payload: Out<P>) => void : M extends Hook<infer I, infer O> ? (input: Out<I>) => In<O> : never : never;
@@ -476,8 +496,9 @@ class Comparison {
   }
 
   run() {
-    for (const view of ["Server", "App"])
-      this.members(view.toLowerCase(), ...this.views(view));
+    this.members("server", ...this.views("Server"));
+    this.members("app", ...this.views("App"));
+    this.members("app", ...this.views("Parts"));
     this.events(...this.views("Events"));
     return this.problems;
   }
@@ -553,6 +574,8 @@ class Comparison {
       return;
     }
     if (this.isGeneric(before)) {
+      const [, part] = where.split(/^app\./u);
+      if (part && this.used.includes(`Bb.${part}`)) return;
       this.data(where, after, before);
       return;
     }

@@ -12,6 +12,7 @@ import type {
   AppOutletEntries,
   CollectingAppSlots,
 } from "./app-slots.js";
+import { coreCalls, coreParts } from "./core-parts.js";
 import { plainData } from "./plain-data.js";
 import { readTags, streamKeys } from "./read-tags.js";
 import { remoteMethod, scoped, wireInput, type Transport } from "../service.js";
@@ -24,6 +25,7 @@ import {
   envelope,
   eventChannelName,
   isBbOnly,
+  isPart,
   refuseBbOnly,
   onceOf,
   remoteKey,
@@ -83,6 +85,8 @@ export interface GraphAppEnv {
   readonly published?: boolean;
   /** Whether bb uses this entry for a service that it provides. */
   serves(service: GraphService): boolean;
+  /** Make a component or a hook of this plugin safe to use in another one. */
+  share?(service: GraphService, name: string, value: unknown): unknown;
   /** Told about each entry for a slot of bb's own. Tests read them as they were written. */
   added?(slot: string, entry: object): void;
   /** What a test uses in place of one of bb's own services. */
@@ -108,6 +112,7 @@ const coreSlots: Readonly<Record<string, string>> = {
   "shell.sidebarFooter": targets.sidebarFooter,
   "shell.icon": targets.icon,
   "shell.providerIcon": targets.providerIcon,
+  "shell.agentPresentation": targets.providerIcon,
   "shell.environmentProviderInputs": targets.environmentProviderInputs,
   "shell.machineProviderInputs": targets.machineProviderInputs,
   "threads/view.action": targets.threadAction,
@@ -165,6 +170,31 @@ function remoteOf(
   };
 }
 
+/** A component or a hook of one of bb's own services. */
+export function corePart(
+  service: GraphService,
+  name: string,
+  fake?: object,
+): unknown {
+  const parts: object = coreParts;
+  const from = [fake, Reflect.get(parts, service.id) as unknown].find(
+    (part): part is object =>
+      part instanceof Object && Object.hasOwn(part, name),
+  );
+  return from && Reflect.get(from, name);
+}
+export function runPart(
+  service: GraphService,
+  name: string,
+  value: unknown,
+  args: readonly unknown[],
+): unknown {
+  if (!value) throw new Error(`"${service.id}.${name}" is not available`);
+  return service.members[name]!.kind === "component"
+    ? createElement(value as ComponentType, args[0] as object)
+    : (value as (...args: readonly unknown[]) => unknown)(...args);
+}
+
 export function applyGraphApp(entry: GraphAppEntry, env: GraphAppEnv): object {
   const { pluginId, client, transport } = env;
   const { signal } = transport;
@@ -187,7 +217,12 @@ export function applyGraphApp(entry: GraphAppEntry, env: GraphAppEnv): object {
                 name,
                 Object.freeze({
                   add(item: object) {
-                    const added = register(target, item);
+                    const added = register(
+                      target,
+                      slot === "shell.agentPresentation"
+                        ? { ...item, providerKind: "agent" }
+                        : item,
+                    );
                     env.added?.(slot, item);
                     return added;
                   },
@@ -206,6 +241,10 @@ export function applyGraphApp(entry: GraphAppEntry, env: GraphAppEnv): object {
             key,
           ) as unknown,
       });
+    const own: object = {
+      ...(Reflect.get(coreCalls, service.id) as object | undefined),
+      ...slots,
+    };
     const calls = appCalls(service.id, client.products, signal);
     if (service.id === "threads")
       return Object.freeze({
@@ -215,8 +254,9 @@ export function applyGraphApp(entry: GraphAppEntry, env: GraphAppEnv): object {
     if (service.id === "interactions")
       return Object.freeze({ render: register });
     const key = coreClients[service.id];
-    const own = key && client.products?.[key];
-    const product = own && service.id !== "workspace" ? observed(own) : own;
+    const found = key && client.products?.[key];
+    const product =
+      found && service.id !== "workspace" ? observed(found) : found;
     if (calls && !key) return calls;
     if (service.id === "workspace" && calls && product)
       return workspaceInApp(product as AppWorkspace, calls as Workspace);
@@ -232,12 +272,12 @@ export function applyGraphApp(entry: GraphAppEntry, env: GraphAppEnv): object {
     if (key && !product)
       throw new Error(`"${service.id}" is not available in this app`);
     if (!product) {
-      if (!Object.keys(slots).length)
+      if (!Object.keys(own).length && !Object.hasOwn(coreParts, service.id))
         throw new Error(`"${service.id}" has nothing for an app entry`);
-      return Object.freeze(slots);
+      return Object.freeze(own);
     }
-    return Object.keys(slots).length
-      ? wrapAppAction(product, (inner) => Object.freeze({ ...inner, ...slots }))
+    return Object.keys(own).length
+      ? wrapAppAction(product, (inner) => Object.freeze({ ...inner, ...own }))
       : product;
   }
 
@@ -459,14 +499,20 @@ export function applyGraphApp(entry: GraphAppEntry, env: GraphAppEnv): object {
         );
       if (provided.has(service.id))
         throw new Error(`"${service.id}" is already provided`);
-      for (const [name, { kind }] of Object.entries(known.members))
-        if (kind === "local" && Reflect.get(implementation, name) === undefined)
+      const shared: PropertyDescriptorMap = {};
+      for (const [name, member] of Object.entries(known.members)) {
+        if (member.kind === "slot") continue;
+        const value: unknown = Reflect.get(implementation, name);
+        if (value === undefined)
           throw new TypeError(`"${service.id}.${name}" is not implemented`);
+        if (isPart(member) && env.share)
+          shared[name] = { value: env.share(known, name, value) };
+      }
       if (locals.has(known.id) && env.serves(known))
         client.provideFor(
           serviceOwner(known.id),
           { key: localKey(known) },
-          implementation,
+          Object.create(implementation, shared) as object,
         );
       provided.add(service.id);
       return clients[contextKey(service.id)];
@@ -574,8 +620,27 @@ export function applyGraphApp(entry: GraphAppEntry, env: GraphAppEnv): object {
       input.children,
     );
   }
+  function requireClient(service: GraphService) {
+    if (Object.hasOwn(clients, contextKey(service.id))) return;
+    throw new Error(
+      optional.some(({ id }) => id === service.id)
+        ? `"${service.id}" is not available. Use it only in what ctx.inject adds.`
+        : `"${service.id}" is not available here. Add it to this app entry's inject.`,
+    );
+  }
+  function partOf(service: GraphService, name: string): unknown {
+    if (service.core) return corePart(service, name, env.faked?.(service.id));
+    const model = client
+      .service<object>({ key: localKey(service) })
+      .getSnapshot();
+    return model && Reflect.get(model, name);
+  }
   return {
     ...clients,
+    usePart(service: GraphService, name: string, args: readonly unknown[]) {
+      requireClient(service);
+      return runPart(service, name, partOf(service, name), args);
+    },
     Outlet,
     useSlotEntries: (service: GraphService, slot: string) =>
       outletOf(service, slot).useEntries(),
@@ -583,14 +648,8 @@ export function applyGraphApp(entry: GraphAppEntry, env: GraphAppEnv): object {
     // Called as a method: the app replaces some clients for the surface that a
     // component is drawn on, and `this` is that replaced copy.
     service(this: Record<string, unknown>, service: GraphService) {
-      const key = contextKey(service.id);
-      if (!Object.hasOwn(clients, key))
-        throw new Error(
-          optional.some(({ id }) => id === service.id)
-            ? `"${service.id}" is not available. Use it only in what ctx.inject adds.`
-            : `"${service.id}" is not available here. Add it to this app entry's inject.`,
-        );
-      return this[key];
+      requireClient(service);
+      return this[contextKey(service.id)];
     },
     optionalService(this: Record<string, unknown>, service: GraphService) {
       if (!optional.some(({ id }) => id === service.id))

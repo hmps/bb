@@ -18,20 +18,27 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeProviderInfo } from "@bb/test-helpers/domain-fixtures";
 import { createBrowserBbSdk } from "@bb/sdk/browser";
 import { SkillsOverview } from "./SkillsCollection";
-import { SkillFile } from "./skill-file";
+import { useSkillFile } from "./skill-file";
 import { SkillsLibrary } from "./SkillsLibrary";
 const sdk = createBrowserBbSdk({
   baseUrl: "http://localhost",
   fetch: (...args) => fetch(...args),
 });
 const navigate = { toCompose: vi.fn(), toPluginPanel: vi.fn() };
-vi.mock("@get-bb/plugin/ui", () => ({
-  Markdown: ({ content }: { content: string }) => <div>{content}</div>,
-  ProviderIcon: ({ provider }: { provider: { id: string } }) => (
-    <svg data-provider-logo={provider.id} />
-  ),
-  useCanOpenFileExternally: () => false,
-}));
+vi.mock("@get-bb/plugin", async (original) => {
+  const actual = await original<typeof import("@get-bb/plugin")>();
+  return {
+    ...actual,
+    Navigate: { ...actual.Navigate, useCanOpenFile: () => false },
+    Ui: {
+      ...actual.Ui,
+      Markdown: ({ content }: { content: string }) => <div>{content}</div>,
+      ProviderIcon: ({ provider }: { provider: { id: string } }) => (
+        <svg data-provider-logo={provider.id} />
+      ),
+    },
+  };
+});
 function focusWithKeyboard(element: HTMLElement) {
   fireEvent.keyDown(document.body, { key: "Tab" });
   element.focus();
@@ -103,12 +110,11 @@ it("reacts to primary host changes without opening a different host when the pri
       }),
     },
   };
-  stubServices(ctx);
-  const view = renderDom(
-    <SkillFile path="/SKILL.md">
-      {(file) => <span>{file.hostId ?? "unavailable"}</span>}
-    </SkillFile>,
-  );
+  stubServices({ ...ctx, navigate });
+  function Shown() {
+    return <span>{useSkillFile("/SKILL.md").hostId ?? "unavailable"}</span>;
+  }
+  const view = renderDom(<Shown />);
   expect(view.container.textContent).toBe("one");
   act(() => {
     config = { status: "ready", data: { primaryHostId: "two" } };

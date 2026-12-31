@@ -10,7 +10,17 @@ import {
   useState,
 } from "react";
 import type { ComponentProps, CSSProperties } from "react";
+import {
+  AgentMessageContext,
+  nearbyMessage,
+  summary,
+} from "./AgentMessageFrame.js";
+import type { PluginProviderIconSlot } from "@/lib/plugin-slots";
 import { useComposedRefs } from "@radix-ui/react-compose-refs";
+import {
+  compactActivityBody,
+  compactActivityTitle,
+} from "./compact-activity.js";
 import { TimelineImageGallery } from "./TimelineImageGallery";
 import type {
   ActiveTurnDisplay,
@@ -32,6 +42,7 @@ import {
   buildTimelineViewRows,
   createTimelineViewRowsCache,
   findActiveLatestBundleId,
+  isProviderInputRow,
   parseSentThreadMessage,
   workRowGlyph,
   workRowPluginGlyph,
@@ -97,7 +108,6 @@ import {
   type TimelineTitleActionResolver,
 } from "./TimelineTitleView.js";
 import { WorkRowBody } from "./TimelineRowDetails.js";
-import { PeopleNoteRow } from "./PeopleNoteRow.js";
 import { useOtherPerson } from "@/hooks/queries/people-queries";
 import { ToolCallDetailBlock } from "./ToolCallDetailBlock.js";
 import { TimelineDetailScroll } from "./TimelineDetailScroll.js";
@@ -174,6 +184,8 @@ import {
 
 export interface ThreadTimelineRowsProps {
   activeTurnDisplay?: ActiveTurnDisplay;
+  compactActivity?: boolean;
+  messagePresentation?: PluginProviderIconSlot;
   initialExpanded?: ReadonlySet<string>;
   onEditMessage?: ThreadTimelineEditMessageHandler;
   inlineMessageEditor?: ThreadTimelineInlineMessageEditor;
@@ -197,6 +209,7 @@ export interface ThreadTimelineRowsProps {
 }
 
 interface TimelineRendererStaticContextValue {
+  compactActivity: boolean;
   getViewRows: GetTimelineViewRows;
   onEditMessage: ThreadTimelineEditMessageHandler | undefined;
   inlineMessageEditor: ThreadTimelineInlineMessageEditor | undefined;
@@ -225,6 +238,7 @@ interface TimelineTurnStateContextValue {
 }
 
 interface TimelineRowsListProps {
+  messagePresentation?: PluginProviderIconSlot;
   compactActivityIntents: boolean;
   hasOlderTimelineRows?: boolean;
   isCatchingUpTimeline?: boolean;
@@ -312,6 +326,7 @@ interface ActiveSummaryTreatmentArgs {
 }
 
 interface TimelineRowTitleRenderStateArgs extends ActiveSummaryTreatmentArgs {
+  compactActivity: boolean;
   compactActivityIntents: boolean;
   rollUpIdleLabel: string | undefined;
 }
@@ -400,11 +415,15 @@ function useTimelineTurnStateContext(): TimelineTurnStateContextValue {
 
 function buildTimelineRowTitleRenderState({
   activeLatestBundleId,
+  compactActivity,
   compactActivityIntents,
   rollUpIdleLabel,
   row,
   scopeActive,
 }: TimelineRowTitleRenderStateArgs): TimelineRowTitleRenderState {
+  if (compactActivity && row.kind === "turn") {
+    return { kind: "row-title", title: compactActivityTitle(row) };
+  }
   if (compactActivityIntents && shouldRenderCompactActivityIntentRows(row)) {
     const titles = buildTimelineActivityIntentTitles(row);
     if (titles.length > 0) {
@@ -1678,10 +1697,11 @@ function TimelineRowView({
   spacing,
 }: TimelineRowViewProps) {
   const horizontalPadding = timelineRowHorizontalPadding(spacing);
-  const { onTitleAction } = useTimelineRendererStaticContext();
+  const { onTitleAction, compactActivity } = useTimelineRendererStaticContext();
   const rollUpIdleLabel = useContext(TimelineRollUpIdleLabelContext);
   const titleState = buildTimelineRowTitleRenderState({
     activeLatestBundleId,
+    compactActivity,
     compactActivityIntents,
     rollUpIdleLabel,
     row,
@@ -1700,22 +1720,6 @@ function TimelineRowView({
         isStreamingMessage={isStreamingMessage}
         row={row}
         showAssistantMessageActions={showAssistantMessageActions}
-      />
-    );
-  }
-
-  if (
-    row.kind === "system" &&
-    row.systemKind === "operation" &&
-    row.operationKind === "generic" &&
-    row.senderUserId !== undefined
-  ) {
-    return (
-      <PeopleNoteRow
-        continuesRun={continuesRun}
-        senderUserId={row.senderUserId}
-        text={row.detail ?? ""}
-        timestamp={row.startedAt}
       />
     );
   }
@@ -1833,8 +1837,11 @@ function TimelineExpandableRowView({
   horizontalPadding,
   row,
 }: TimelineExpandableRowViewProps) {
-  const { onTitleAction, threadId } = useTimelineRendererStaticContext();
-  const preloadBody = usePreloadTimelineRowBody(row, threadId);
+  const { onTitleAction, threadId, compactActivity } =
+    useTimelineRendererStaticContext();
+  const isActivity = compactActivity && row.kind === "turn";
+  const bodyRow = isActivity ? compactActivityBody(row) : row;
+  const preloadBody = usePreloadTimelineRowBody(bodyRow, threadId);
   const {
     initialAutoExpandedRowIds,
     liveAutoExpandedRowIds,
@@ -1845,7 +1852,7 @@ function TimelineExpandableRowView({
     () => (
       <TimelineExpandableBody
         activeLatestBundleId={activeLatestBundleId}
-        row={row}
+        row={bodyRow}
         compactActivityIntents={compactActivityIntents}
         showAssistantMessageActions={showAssistantMessageActions}
       />
@@ -1853,7 +1860,7 @@ function TimelineExpandableRowView({
     [
       activeLatestBundleId,
       compactActivityIntents,
-      row,
+      bodyRow,
       showAssistantMessageActions,
     ],
   );
@@ -1864,19 +1871,27 @@ function TimelineExpandableRowView({
 
   return (
     <ExpandableTimelineRow
+      showChevron={isActivity}
+      headerClassName={isActivity ? "min-h-7" : undefined}
       reasoningExpansionKey={
-        row.kind === "system" &&
-        row.systemKind === "operation" &&
-        row.operationKind === "reasoning"
-          ? (row.reasoningId ?? row.id)
-          : undefined
+        isActivity
+          ? row.id
+          : row.kind === "system" &&
+              row.systemKind === "operation" &&
+              row.operationKind === "reasoning"
+            ? (row.reasoningId ?? row.id)
+            : undefined
       }
       title={title}
-      summaryClassName={pastRowDimClassName({
-        activeLatestBundleId,
-        row,
-        scopeActive,
-      })}
+      summaryClassName={
+        isActivity || (compactActivity && row.status === "error")
+          ? undefined
+          : pastRowDimClassName({
+              activeLatestBundleId,
+              row,
+              scopeActive,
+            })
+      }
       horizontalPadding={horizontalPadding}
       leadingIcon={leadingIcon}
       leadingIconFallback={
@@ -2161,12 +2176,7 @@ function writerOf(item: TimelineRowsListItem | undefined): string | undefined {
       ? row.senderUserId
       : undefined;
   }
-  return row.kind === "system" &&
-    row.systemKind === "operation" &&
-    row.operationKind === "generic" &&
-    row.senderUserId !== undefined
-    ? `note:${row.senderUserId}`
-    : undefined;
+  return undefined;
 }
 
 function continuesRunOfWriter(
@@ -2178,6 +2188,9 @@ function continuesRunOfWriter(
 }
 
 interface TimelineRowItemProps extends TimelineRowViewProps {
+  messagePresentation?: PluginProviderIconSlot;
+  previousMessage?: TimelineConversationViewRow;
+  nextMessage?: TimelineConversationViewRow;
   itemRef: TimelineWindowedItemRenderState["itemRef"];
   live: boolean;
   windowKey: string;
@@ -2185,6 +2198,9 @@ interface TimelineRowItemProps extends TimelineRowViewProps {
 }
 
 function TimelineRowItem({
+  messagePresentation,
+  previousMessage,
+  nextMessage,
   itemRef,
   live,
   windowKey,
@@ -2195,6 +2211,7 @@ function TimelineRowItem({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const composedRef = useComposedRefs(wrapperRef, itemRef);
   const isTopLevel = spacing === "top-level";
+  const view = <MemoizedTimelineRowView {...rowViewProps} />;
   useArmTopLevelTimelineRowContainment(
     wrapperRef,
     isTopLevel && !windowingEnabled && !live,
@@ -2215,7 +2232,22 @@ function TimelineRowItem({
           : undefined
       }
     >
-      <MemoizedTimelineRowView {...rowViewProps} />
+      {messagePresentation && row.kind === "conversation" ? (
+        <AgentMessageContext.Provider
+          value={{
+            slot: messagePresentation,
+            threadId: row.threadId,
+            messageSeq: row.messageSeq,
+            message: summary(row),
+            previousMessage: previousMessage ? summary(previousMessage) : null,
+            nextMessage: nextMessage ? summary(nextMessage) : null,
+          }}
+        >
+          {view}
+        </AgentMessageContext.Provider>
+      ) : (
+        view
+      )}
     </div>
   );
 }
@@ -2223,6 +2255,9 @@ function TimelineRowItem({
 const MemoizedTimelineRowItem = memo(
   TimelineRowItem,
   (previous, next) =>
+    previous.messagePresentation === next.messagePresentation &&
+    previous.previousMessage === next.previousMessage &&
+    previous.nextMessage === next.nextMessage &&
     previous.itemRef === next.itemRef &&
     previous.live === next.live &&
     previous.windowKey === next.windowKey &&
@@ -2248,6 +2283,7 @@ function estimateTimelineWindowedRowHeight(
 }
 
 function TimelineRowsList({
+  messagePresentation,
   compactActivityIntents,
   hasOlderTimelineRows,
   isCatchingUpTimeline,
@@ -2409,6 +2445,12 @@ function TimelineRowsList({
                 </div>
               );
             }
+            const frame =
+              item.row.kind === "conversation" &&
+              (item.row.role === "assistant" ||
+                (item.row.initiator === "user" && isProviderInputRow(item.row)))
+                ? messagePresentation
+                : undefined;
             return (
               <MemoizedTimelineRowItem
                 key={itemKeys[index]}
@@ -2418,6 +2460,9 @@ function TimelineRowsList({
                 windowingEnabled={windowedState.windowingEnabled}
                 activeLatestBundleId={activeLatestBundleId}
                 continuesRun={continuesRunOfWriter(items, index)}
+                messagePresentation={frame}
+                previousMessage={frame && nearbyMessage(items, index, -1)}
+                nextMessage={frame && nearbyMessage(items, index, 1)}
                 row={item.row}
                 scopeActive={scopeActive}
                 showAssistantMessageActions={showAssistantMessageActions}
@@ -2450,8 +2495,11 @@ function ThreadTimelineRowsForTimelineView(props: ThreadTimelineRowsProps) {
   const getViewRows = useTimelineViewRowsCache(rollUpOpenStep);
   const [windowingMeasurements] = useState(() => new Map<string, number>());
   const rows = useMemo(
-    () => getViewRows(props.timelineRows, { rollUpOpenStep }),
-    [getViewRows, props.timelineRows, rollUpOpenStep],
+    () =>
+      props.compactActivity
+        ? props.timelineRows
+        : getViewRows(props.timelineRows, { rollUpOpenStep }),
+    [getViewRows, props.compactActivity, props.timelineRows, rollUpOpenStep],
   );
   const latestActionableAssistantMessageId = useMemo(
     () => findLastActionableAssistantMessageId(rows),
@@ -2475,8 +2523,12 @@ function ThreadTimelineRowsForTimelineView(props: ThreadTimelineRowsProps) {
     [rows, scopeActive],
   );
   const computedAutoExpansionRowIds = useMemo(
-    () => collectTimelineAutoExpansionRowIds({ rows, scopeActive }),
-    [rows, scopeActive],
+    () =>
+      collectTimelineAutoExpansionRowIds({
+        rows,
+        scopeActive: scopeActive && !props.compactActivity,
+      }),
+    [rows, scopeActive, props.compactActivity],
   );
   const liveAutoExpandedRowIds = useStableReadonlySet(
     computedAutoExpansionRowIds.liveExpandedRowIds,
@@ -2613,6 +2665,7 @@ function ThreadTimelineRowsForTimelineView(props: ThreadTimelineRowsProps) {
   const staticContextValue = useMemo<TimelineRendererStaticContextValue>(
     () => ({
       getViewRows,
+      compactActivity: props.compactActivity ?? false,
       onEditMessage: props.onEditMessage,
       inlineMessageEditor: props.inlineMessageEditor,
       messageActionSlots,
@@ -2628,6 +2681,7 @@ function ThreadTimelineRowsForTimelineView(props: ThreadTimelineRowsProps) {
     }),
     [
       getViewRows,
+      props.compactActivity,
       props.onEditMessage,
       props.inlineMessageEditor,
       messageActionSlots,
@@ -2689,6 +2743,7 @@ function ThreadTimelineRowsForTimelineView(props: ThreadTimelineRowsProps) {
                       >
                         <div className="relative">
                           <TimelineRowsList
+                            messagePresentation={props.messagePresentation}
                             hasOlderTimelineRows={props.hasOlderTimelineRows}
                             isCatchingUpTimeline={props.isCatchingUpTimeline}
                             isLoadingOlderTimelineRows={

@@ -29,26 +29,14 @@ import { cn } from "@/lib/utils";
 import { LIST_HOVER_TRANSITION } from "@/components/ui/motion";
 import {
   resolveThreadStatus,
-  ThreadActionsContextMenu,
-  ThreadActionsMenu,
-  ThreadStatusGlyph,
-  ThreadRowMetadata,
   THREAD_ACTION_GROUPS,
-  useThreadActions,
-  useSidebarThreadSplit,
-  ProviderIcon,
-  useProviderIconLabel,
-  ThreadTitle,
-  useSidebarThreadDraft,
-  useSidebarThreadRowStatus,
-  useSidebarThreadShortcut,
   type ThreadActionsContextMenuProps,
   type ThreadActionsInlineItem,
   type ThreadActionsTriggerProps,
   type ProvidersState,
   type ThreadStatus,
 } from "@get-bb/plugin/ui";
-import { Threads } from "@get-bb/plugin";
+import { Ui, ThreadsView, Threads } from "@get-bb/plugin";
 import { useService } from "@get-bb/plugin/app";
 import type { SidebarThread } from "../model/sidebar-thread.js";
 import { useThreadsHaveDraft } from "../list/sidebarDraftPresence.js";
@@ -278,7 +266,7 @@ function ThreadTrailingIndicator({
         SIDEBAR_STATUS_GLYPH_BOX_CLASS,
       )}
     >
-      <ThreadStatusGlyph
+      <ThreadsView.ThreadStatusGlyph
         indicator={status.indicator}
         rowStatus={status.rowStatus}
         hideIdleDraftLabel={hideIdleDraftLabel}
@@ -316,15 +304,17 @@ function renderThreadActionsTrigger(props: ThreadActionsTriggerProps) {
 }
 
 function ThreadRowProviderIcon({
+  threadId,
   provider,
   model,
   onSelect,
 }: {
   provider: ProvidersState["providers"][number];
+  threadId: string;
   model: SidebarThread["model"];
   onSelect: () => void;
 }) {
-  const label = useProviderIconLabel({
+  const label = Ui.useProviderLabel({
     providerKind: "agent",
     provider,
     model,
@@ -343,7 +333,8 @@ function ThreadRowProviderIcon({
             onSelect();
           }}
         >
-          <ProviderIcon
+          <Ui.ProviderIcon
+            threadId={threadId}
             providerKind="agent"
             provider={provider}
             model={model}
@@ -378,9 +369,9 @@ function ThreadRowComponent({
   const provider = showProviderIcons
     ? providers.find((candidate) => candidate.id === thread.providerId)
     : undefined;
-  const shortcut = useSidebarThreadShortcut(thread.id);
-  const pluginThreadRowStatus = useSidebarThreadRowStatus(thread.id);
-  const { hasUnsubmittedDraft: hasComposerDraft } = useSidebarThreadDraft(
+  const shortcut = ThreadsView.useShortcut(thread.id);
+  const pluginThreadRowStatus = ThreadsView.useRowStatus(thread.id);
+  const { hasUnsubmittedDraft: hasComposerDraft } = ThreadsView.useDraft(
     thread.id,
   );
   const showActive = isSelected || (isActive && !selectionHidesActive);
@@ -417,7 +408,7 @@ function ThreadRowComponent({
     },
     [startEditingFromDoubleClick],
   );
-  const split = useSidebarThreadSplit(
+  const split = ThreadsView.useSplitDrag(
     thread.id,
     multiSelection === null ? undefined : { dragThreadIds: multiSelection },
   );
@@ -429,7 +420,7 @@ function ThreadRowComponent({
     openThreadInSplit(thread.id);
   }, [openThreadInSplit, thread.id]);
   const rowActionKeys = useAtomValue(threadRowActionsAtom);
-  const quickActions = useThreadActions(thread, {
+  const quickActions = ThreadsView.useActions(thread, {
     keys: thread.archivedAt !== null ? ARCHIVED_ROW_ACTION_KEYS : rowActionKeys,
     requestRename: () => {
       startEditing();
@@ -654,6 +645,7 @@ function ThreadRowComponent({
           >
             {provider ? (
               <ThreadRowProviderIcon
+                threadId={thread.id}
                 provider={provider}
                 model={thread.model}
                 onSelect={() => rowLinkRef.current?.click()}
@@ -672,7 +664,7 @@ function ThreadRowComponent({
                 title={labelTitle}
                 onDoubleClick={startTitleEditing}
               >
-                <ThreadTitle threadId={thread.id} />
+                <ThreadsView.ThreadTitle threadId={thread.id} />
               </span>
             )}
           </span>
@@ -716,7 +708,7 @@ function ThreadRowComponent({
               provider !== undefined && "pl-6",
             )}
           >
-            <ThreadRowMetadata thread={thread} />
+            <ThreadsView.ThreadRowMetadata thread={thread} />
           </span>
         )}
       </span>
@@ -747,7 +739,7 @@ function ThreadRowComponent({
                 "absolute right-full z-10 [@media(hover:none)]:hidden",
               )}
             >
-              <ThreadActionsMenu
+              <ThreadsView.ThreadActionsMenu
                 thread={thread}
                 trigger={renderThreadActionsTrigger}
                 inline={inlineMenuActions}
@@ -837,7 +829,7 @@ function ThreadRowComponent({
                     />
                   }
                 >
-                  <ThreadActionsMenu
+                  <ThreadsView.ThreadActionsMenu
                     thread={thread}
                     trigger={renderThreadActionsTrigger}
                     inline={inlineMenuActions}
@@ -890,7 +882,7 @@ function ThreadRowComponent({
         };
 
   return (
-    <ThreadActionsContextMenu
+    <ThreadsView.ThreadActionsContextMenu
       thread={thread}
       inline={selectionMenu?.inline ?? inlineMenuActions}
       requestRename={requestRenameFromMenu}
@@ -903,7 +895,7 @@ function ThreadRowComponent({
       {...bulkMenuProps}
     >
       {row}
-    </ThreadActionsContextMenu>
+    </ThreadsView.ThreadActionsContextMenu>
   );
 }
 

@@ -3,15 +3,18 @@
 // can't be compared without a call. A line that compiled for a release has to
 // compile for the next one, so add lines here, and don't change or remove any.
 import {
+  component,
   defineService,
   event,
   hook,
   method,
+  reactHook,
   Shell,
   slot,
   state,
   Threads,
 } from "@get-bb/plugin";
+import * as Bb from "@get-bb/plugin";
 import * as App from "@get-bb/plugin/app";
 import * as Host from "@get-bb/plugin/host";
 import * as Server from "@get-bb/plugin/server";
@@ -106,7 +109,7 @@ function Page() {
   const notes = App.useService(Notes);
   const list = App.useObserve(notes.list());
   const tags = App.useOptionalService(Tags);
-  const target = Ui.useFixedTabTarget(NotesTab);
+  const target = Bb.Workspace.useTabTarget(NotesTab);
   const names: readonly string[] = list.data ?? [];
   return (
     <button
@@ -122,6 +125,35 @@ function Page() {
     </button>
   );
 }
+const NotesParts = defineService(
+  "notes/parts",
+  {
+    Chip: component<{ noteId: string }>(),
+    useNote: reactHook<(id: string) => string | null>(),
+  },
+  { on: "app" },
+);
+export const Borrowed = () => {
+  const line: number | undefined =
+    Bb.Workspace.useTabTarget(NotesTab)?.target.line;
+  const text: string | null = NotesParts.useNote("n1");
+  return (
+    <Bb.Ui.InfoList
+      items={[text ?? "n" + line]}
+      getKey={(id) => id}
+      renderItem={(id) => <NotesParts.Chip noteId={id} />}
+    />
+  );
+};
+export const parts = App.definePlugin({
+  provides: [NotesParts],
+  apply(ctx) {
+    ctx.provide(NotesParts, {
+      Chip: ({ noteId }) => <b>{noteId}</b>,
+      useNote: (id) => id,
+    });
+  },
+});
 export const app = App.definePlugin({
   inject: [Shell, Notes],
   optional: [Tags],

@@ -1,14 +1,10 @@
-import { Navigate, Shell, ThreadsView } from "@get-bb/plugin";
-import { definePlugin, useService } from "@get-bb/plugin/app";
+import { Ui, System, Navigate, Shell, ThreadsView } from "@get-bb/plugin";
+import { useObserve, definePlugin, useService } from "@get-bb/plugin/app";
 import {
   type MessageDirectiveProps,
   type FileOpenerProps,
   type FileOpenerSource,
-  Markdown,
   type CodeFenceRendererProps,
-  FilePreview,
-  WideBlock,
-  useExperiment,
 } from "@get-bb/plugin/ui";
 import {
   useEffect,
@@ -510,7 +506,7 @@ function HtmlFrame({
   });
 
   return (
-    <WideBlock fit="fill" className="my-2">
+    <ThreadsView.WideBlock fit="fill" className="my-2">
       <div
         data-inline-vis-frame=""
         className="group/inline-vis relative"
@@ -529,7 +525,7 @@ function HtmlFrame({
           {action}
         </div>
       </div>
-    </WideBlock>
+    </ThreadsView.WideBlock>
   );
 }
 
@@ -550,7 +546,10 @@ function InlineVisDirective({
     parsedHeight === "invalid"
       ? `inline-vis height must be a whole number from ${FRAME_MIN_HEIGHT} to ${FRAME_MAX_HEIGHT} pixels.`
       : null;
-  const embedAssets = useExperiment(EMBED_ASSETS_EXPERIMENT);
+  const embedAssets =
+    useObserve(useService(System).observe()).data?.experiments[
+      EMBED_ASSETS_EXPERIMENT
+    ] === true;
   const cacheKey = JSON.stringify([
     message.threadId,
     message.id,
@@ -743,7 +742,7 @@ function InlineVisDirective({
         />
       }
     >
-      <Markdown
+      <Ui.Markdown
         content={state.content}
         document={{
           threadId: message.threadId,
@@ -859,12 +858,15 @@ function InlinedPageFrame({
 }
 
 function InlineVisPageOpener({ path, source, Original }: FileOpenerProps) {
-  const embedAssets = useExperiment(EMBED_ASSETS_EXPERIMENT);
+  const embedAssets =
+    useObserve(useService(System).observe()).data?.experiments[
+      EMBED_ASSETS_EXPERIMENT
+    ] === true;
   const target = pageTarget(path, source);
   if (target === null) return <Original />;
   const title = `inline-vis: ${path}`;
   return (
-    <FilePreview
+    <Ui.FilePreview
       target={target}
       renderPreview={(file) =>
         embedAssets ? (
@@ -888,7 +890,7 @@ function InlineVisPageOpener({ path, source, Original }: FileOpenerProps) {
 }
 
 export default definePlugin({
-  inject: [InlineVis, Navigate, Shell, ThreadsView],
+  inject: [Ui, InlineVis, Navigate, Shell, ThreadsView, System],
   apply(ctx) {
     const previewCache: PreviewCache = new Map();
     ctx.threadsView.messageDirective.add({

@@ -69,6 +69,11 @@ export interface LoadedApp {
 }
 type AppModule = { default: AppPlugin };
 type AppSource = AppPlugin | AppModule | (() => Promise<AppPlugin | AppModule>);
+type PartsIn<S> = {
+  [
+    K in keyof S as S[K] extends (...args: never[]) => unknown ? K : never
+  ]: S[K];
+};
 /** A stand-in for one of bb's own services in an app entry. */
 export interface CoreFake {
   readonly id: string;
@@ -76,11 +81,12 @@ export interface CoreFake {
 }
 /**
  * Stand in for one of bb's own services, such as `Projects` or `Navigate`, as an
- * app entry sees it. A test only has to fill in what the entry uses.
+ * app entry sees it. A test only has to fill in what the entry uses. A hook or a
+ * component that you leave out works as it does without the stand-in.
  */
 export function fakeInApp<S extends Service>(
   { id }: S,
-  model: Partial<Client<S, "app">>,
+  model: Partial<Client<S, "app"> & PartsIn<S>>,
 ): CoreFake {
   return {
     id,
@@ -223,22 +229,22 @@ export interface RenderSlotOptions extends Omit<
   | "threadStorageFiles"
   | "threads"
 > {
-  /** What `useBbContext` returns. A field you leave out is null. */
+  /** What `Workspace.usePlace` returns. A field you leave out is null. */
   context?: Partial<BbContext>;
-  /** What `useSidebarThreads` returns. Without it: ready, and empty. */
+  /** What `ThreadsView.useSidebar` returns. Without it: ready, and empty. */
   sidebarThreads?: Partial<SidebarThreadsState>;
   /** Stand-ins for the services that the view uses. */
   services?: readonly AnyFake[];
-  /** What `useEnvironment` returns, by ID. An ID you leave out is not found. */
+  /** What `Workspace.useEnvironment` returns, by ID. An ID you leave out is not found. */
   environments?: Readonly<Record<string, Snapshot<ExperimentalEnvironment>>>;
-  /** What `useThreadStorageFiles` returns, by thread ID. */
+  /** What `ThreadsView.useStorageFiles` returns, by thread ID. */
   threadStorageFiles?: Readonly<
     Record<string, Snapshot<readonly ExperimentalThreadStorageFile[]>>
   >;
   /** Whether bb opens the file, as its navigation answers. */
   openFilePreview?: (options: FilePreviewOptions) => boolean;
   openFileExternally?: (options: FileOpenOptions) => boolean;
-  /** What `useCanOpenFileExternally` returns. */
+  /** What `Navigate.useCanOpenFile` returns. */
   canOpenFileExternally?: (target: LiveFileTarget) => boolean;
   /** What `FilePreview` shows for a file. */
   filePreview?: (

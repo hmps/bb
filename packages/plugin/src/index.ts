@@ -8,6 +8,8 @@ export {
   hook,
   slot,
   local,
+  component,
+  reactHook,
   contextKey,
   type Alias,
   type Call,
@@ -26,6 +28,9 @@ export {
   type RequestOptions,
   type Runtime,
   type Service,
+  type Parts,
+  type ReactHook,
+  type SharedComponent,
   type ReplaceablePart,
   type ReplaceableSlot,
   type ReplacementProps,
@@ -58,7 +63,15 @@ export {
   type StorageApi,
 } from "./core.js";
 export * from "./services.js";
-export { Composer, Navigate, Shell, ThreadsView } from "./shell.js";
+export {
+  Composer,
+  ComposerView,
+  Device,
+  Navigate,
+  Shell,
+  ThreadsView,
+  Ui,
+} from "./shell.js";
 export {
   matchFileName,
   sliceUtf16Head,

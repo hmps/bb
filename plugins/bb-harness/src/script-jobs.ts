@@ -20,6 +20,7 @@ import {
   type ToolExecutionApi,
   type ToolExecutionResult,
   type ToolRegistration,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import { equal, obj, opt, str } from "@earendil-works/pi-schema";
 import { PI_CONTEXT } from "./harness.js";
@@ -219,6 +220,10 @@ interface ScriptJobOutcome {
   status: ScriptJobStatus;
 }
 
+export function scriptCallKey(conversationId: number, callId: string): string {
+  return `${conversationId}:${callId}`;
+}
+
 export function scriptJobIdOf(taskId: number): string {
   return `j_${taskId}`;
 }
@@ -252,6 +257,24 @@ function missingSeed(
     description: null,
     startedAt: api.now(),
   };
+}
+
+export async function foregroundScriptTask(tx: Tx, api: ToolExecutionApi) {
+  const scriptId = (await tx.task(api.taskId))?.owner;
+  if (scriptId === undefined) return undefined;
+  const jobId = (await tx.task(scriptId))?.owner;
+  if (
+    jobId === undefined ||
+    (await tx.task(jobId))?.kind !== SCRIPT_JOB_TASK_NAME
+  )
+    return scriptId;
+  const key = scriptJobIdOf(jobId);
+  const job = await tx.doc(ScriptJobDoc, key, lostSeed(key));
+  return job.attachment === "attached" &&
+    !job.stopRequested &&
+    job.conversationId === api.conversationId
+    ? job.callerTaskId
+    : undefined;
 }
 
 function lostSeed(jobId: string): ScriptJobSeed {
@@ -534,8 +557,14 @@ export interface ScriptJobs {
     context: Context,
   ): Promise<ToolExecutionResult>;
   handOff(jobId: string): boolean;
-  stopRequested(callId: string): boolean | undefined;
-  lifetimeOf(callId: string): ScriptLifetime | undefined;
+  stopRequested(
+    conversationId: ConversationId,
+    callId: string,
+  ): boolean | undefined;
+  lifetimeOf(
+    conversationId: ConversationId,
+    callId: string,
+  ): ScriptLifetime | undefined;
   list(conversationId: ConversationId): Promise<JobSummary[]>;
   output(
     conversationId: ConversationId,
@@ -547,6 +576,10 @@ export interface ScriptJobs {
     jobId: string,
   ): Promise<JobSummary | undefined>;
   stopAll(conversationId: ConversationId): Promise<void>;
+  removeConversation(
+    harness: Harness,
+    conversationId: ConversationId,
+  ): Promise<void>;
   show(conversationId: ConversationId): Promise<void>;
   tellHeld(conversationId: ConversationId): void;
   dispose(): void;
@@ -888,11 +921,14 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
   let runner: ScriptRunner | undefined;
   let disposed = false;
 
-  function scriptOf(call: { id: string; name: string }): string | undefined {
+  function scriptOf(
+    conversationId: ConversationId,
+    call: { id: string; name: string },
+  ): string | undefined {
     const at = call.id.lastIndexOf("/");
     return at === -1 || call.name === SCRIPT_JOB_TOOL_NAME
       ? undefined
-      : call.id.slice(0, at);
+      : scriptCallKey(conversationId, call.id.slice(0, at));
   }
 
   async function viewOf(
@@ -901,8 +937,9 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
   ): Promise<JobView> {
     const tailFrom = Math.max(0, job.output.bytes - VIEW_TAIL_BYTES);
     const page = await args.spool.read(job.id, tailFrom, VIEW_TAIL_BYTES);
-    const waiting = heardFrom.has(job.callId)
-      ? ([...(waitingFor.get(job.callId)?.values() ?? [])].at(-1) ?? null)
+    const key = scriptCallKey(job.conversationId, job.callId);
+    const waiting = heardFrom.has(key)
+      ? ([...(waitingFor.get(key)?.values() ?? [])].at(-1) ?? null)
       : job.shownCall;
     const call = isTerminal(job.status) ? null : waiting;
     const result = isTerminal(job.status) ? textOfResult(job.result) : null;
@@ -1156,7 +1193,7 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
         continue;
       }
       const job = await harness.snapshot(ScriptJobDoc, jobId, PI_CONTEXT);
-      if (job !== undefined) {
+      if (job?.conversationId === conversationId) {
         jobs.push(job);
       }
     }
@@ -1330,7 +1367,10 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
           ? 0
           : endOfShown(result, first.slice(0, handOff.events)),
       onDeadline: (deadline) => {
-        lifetimes.set(api.callId, { limit, deadline });
+        lifetimes.set(scriptCallKey(api.conversationId, api.callId), {
+          limit,
+          deadline,
+        });
       },
       conflicts: () => conflicts,
       onStore: async (atStart, writes) => {
@@ -1370,7 +1410,8 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
       if (runner === undefined) {
         throw new Error("Scripts cannot run: code mode is not set up");
       }
-      stopping.set(api.callId, stopping.get(api.callId) ?? false);
+      const key = scriptCallKey(api.conversationId, api.callId);
+      stopping.set(key, stopping.get(key) ?? false);
       const run = runner;
       storing.set(input.job, {
         conversationId: api.conversationId,
@@ -1399,9 +1440,9 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
         await capturing.get(input.job)?.flush();
         storing.delete(input.job);
         capturing.delete(input.job);
-        lifetimes.delete(api.callId);
-        waitingFor.delete(api.callId);
-        heardFrom.delete(api.callId);
+        lifetimes.delete(key);
+        waitingFor.delete(key);
+        heardFrom.delete(key);
       }
       const conflicts = [...captured.conflicts()];
       const result: ToolExecutionResult =
@@ -1439,7 +1480,7 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
         }
         return job.status;
       }, context);
-      stopping.delete(api.callId);
+      stopping.delete(key);
       wakeReaders(input.job);
       return { output: [{ type: "text", text: status }] };
     },
@@ -1474,7 +1515,7 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
     conversationId: ConversationId,
     job: ScriptJobSeed,
   ): Promise<void> {
-    stopping.set(job.callId, true);
+    stopping.set(scriptCallKey(conversationId, job.callId), true);
     const harness = await args.harness(conversationId);
     await harness.commit(async (tx) => {
       (await tx.doc(ScriptJobDoc, job.id, job)).stopRequested = true;
@@ -1493,9 +1534,17 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
       tasks: [ScriptJobTask],
       hooks: [
         hook(ToolTask, {
-          beforeTool(call) {
+          beforeTool(call, api) {
+            if (
+              call.name === SCRIPT_JOB_TOOL_NAME &&
+              (!call.parent ||
+                call.arguments.job !== scriptJobIdOf(call.parent.taskId))
+            )
+              return { block: "Not the runner of this script job" };
             const script =
-              call.parent === undefined ? undefined : scriptOf(call);
+              call.parent === undefined
+                ? undefined
+                : scriptOf(api.conversationId, call);
             if (script !== undefined) {
               heardFrom.add(script);
               const calls = waitingFor.get(script) ?? new Map<string, string>();
@@ -1508,9 +1557,11 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
             }
             return undefined;
           },
-          afterTool(call) {
+          afterTool(call, _result, api) {
             const script =
-              call.parent === undefined ? undefined : scriptOf(call);
+              call.parent === undefined
+                ? undefined
+                : scriptOf(api.conversationId, call);
             if (script !== undefined) {
               heardFrom.add(script);
               waitingFor.get(script)?.delete(call.id);
@@ -1666,9 +1717,11 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
       return waiter !== undefined;
     },
 
-    stopRequested: (callId) => stopping.get(callId),
+    stopRequested: (conversationId, callId) =>
+      stopping.get(scriptCallKey(conversationId, callId)),
 
-    lifetimeOf: (callId) => lifetimes.get(callId),
+    lifetimeOf: (conversationId, callId) =>
+      lifetimes.get(scriptCallKey(conversationId, callId)),
 
     read: (harness, jobId) => harness.snapshot(ScriptJobDoc, jobId, PI_CONTEXT),
 
@@ -1782,6 +1835,28 @@ export function createScriptJobs(args: ScriptJobsArgs): ScriptJobs {
           });
         }
       }
+    },
+
+    async removeConversation(harness, conversationId) {
+      clearTimeout(pumps.get(conversationId)?.timer);
+      pumps.delete(conversationId);
+      clearInterval(viewers.get(conversationId));
+      viewers.delete(conversationId);
+      await Promise.all([
+        showing.get(conversationId),
+        pumping.get(conversationId),
+      ]);
+      showing.delete(conversationId);
+      pumping.delete(conversationId);
+      for (const job of await listOf(harness, conversationId)) {
+        shown.delete(job.id);
+        stopping.delete(scriptCallKey(conversationId, job.callId));
+        wakeReaders(job.id);
+        await retire(harness, job.id);
+      }
+      await harness.commit(async (tx) => {
+        delete (await tx.doc(ScriptJobsDoc)).wakes[String(conversationId)];
+      }, PI_CONTEXT);
     },
 
     show,

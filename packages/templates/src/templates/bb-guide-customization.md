@@ -237,6 +237,13 @@ Experiments: `bb settings experiment <key> <true|false>` toggles a default-off
 experiment (Settings → Experiments). Experiments that
 gate a feature are documented with it: `serverMove` in `bb guide machines`,
 `performanceDiagnostics` under Server performance diagnostics below.
+`connectWebSockets` (Connect WebSockets) routes plugin RPCs from the owner's
+browser and machine event batches over WebSockets on bb connect. This is
+off even for early adopters. Use `bb settings experiment connectWebSockets true`
+or `system.updateExperiments({ connectWebSockets: true })` for this server.
+Set it to false to return new calls to HTTP. Older clients and unsupported
+requests keep using HTTP. Check the result of an interrupted write before
+retrying it.
 `compactExpiredCache` offers a Compact chip in the composer when an idle
 thread's prompt cache has expired and its context holds at least 100k tokens;
 see `bb guide thread-messaging` for `--compact-first`.
@@ -260,6 +267,14 @@ bb server and reaches machines only through its tools, so a thread needs no
 project and no machine. It defaults on for early adopters. While it is off, the
 bb harness plugin registers nothing and its threads can be read but not
 continued.
+`bb settings experiment dots true` enables the built-in Dots plugin. Connect
+ChatGPT and add individual conversations in Settings → Plugins → Dots. Turning
+it off stops sync without deleting imported threads.
+
+`bots` adds Bot to the model picker for personal threads with memory, goals and
+scheduled check-ins. It requires `bbHarness` and a single-user bb. Enable it
+with `bb settings experiment bots true`. Turning it off stops new check-ins
+but keeps existing threads and schedules.
 `sharing` lets you invite other people to this bb and choose what each may see and
 do; it needs Require sign-in. See `bb guide people`. While it is off, only the owner
 can use the bb, and the people and their roles are kept.

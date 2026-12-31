@@ -487,7 +487,6 @@ import {
   setPluginAudienceRequestSchema,
   sharedPlaceSchema,
   shareMachineRequestSchema,
-  writePeopleNoteRequestSchema,
   type AccessLogQuery,
   type AccessLogResponse,
   type CreateInviteRequest,
@@ -511,7 +510,6 @@ import {
   type SetPluginAudienceRequest,
   type SharedPlace,
   type ShareMachineRequest,
-  type WritePeopleNoteRequest,
 } from "./api/people.js";
 import {
   updateUiPreferenceRequestSchema,
@@ -733,14 +731,6 @@ export const publicApiRoutes = {
       method: "put",
       request: jsonRequest<PathId, ShareMachineRequest>(
         shareMachineRequestSchema,
-      ),
-      response: jsonResponse<OperationResponse>(),
-    }),
-    writeNote: defineRoute({
-      path: "/people/notes",
-      method: "post",
-      request: jsonRequest<EmptyInput, WritePeopleNoteRequest>(
-        writePeopleNoteRequestSchema,
       ),
       response: jsonResponse<OperationResponse>(),
     }),

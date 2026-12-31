@@ -125,26 +125,26 @@ describe(
     });
 
     it("rejects a component, a hook or a schema that takes less or gives something else", async () => {
-      const ui = "plugin/dist/ui-parts.d.ts";
+      const parts =
+        "plugin-sdk/bundled-types/bb-plugin-sdk-internal-core-parts.d.ts";
       expect(
         await change(
-          ui,
+          parts,
           "Diff(props: DiffProps)",
           "Diff(props: { id: string })",
         ),
       ).toEqual([
-        expect.stringMatching(
-          /^@get-bb\/plugin\/ui: Diff no longer accepts argument 1/,
-        ),
+        expect.stringMatching(/^app\.Ui\.Diff no longer accepts argument 1/),
       ]);
       expect(
         await change(
-          ui,
+          parts,
           "useCanOpenFileExternally(target: LiveFileTarget): boolean",
           "useCanOpenFileExternally(target: LiveFileTarget): string",
         ),
-      ).toEqual([
-        "@get-bb/plugin/ui: useCanOpenFileExternally no longer returns boolean",
+      ).toEqual(["app.Navigate.useCanOpenFile no longer returns boolean"]);
+      expect(await change(parts, "useTabVisible: ", "useTabShown: ")).toEqual([
+        "app.Workspace.useTabVisible was removed",
       ]);
       expect(
         await change(

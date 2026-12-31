@@ -58,6 +58,7 @@ import type {
 import { normalizePluginThreadRowStatus } from "@get-bb/plugin-sdk/internal/composer-customization-validation";
 import { usePluginId } from "@/components/plugin/plugin-context";
 import { createAppOutlet } from "@/components/plugin/AppOutlet";
+import { sharePart } from "@/components/plugin/shared-part";
 import { resetCrashedPluginSlots } from "@/components/plugin/PluginSlotMount";
 import { runWithPluginDomIsolationAsync } from "./foreign-dom-mutation-guard";
 import {
@@ -1329,6 +1330,8 @@ async function applyLoadedCandidate(
         available: (service) =>
           uiServiceState(facts, pluginId, service).kind === "available",
         published: candidate.published ?? false,
+        share: (service, name, value) =>
+          sharePart(pluginId, service, name, value),
         serves: ({ id }) => {
           const provider = uiProvider(facts, id);
           return provider.kind !== "plugin" || provider.pluginId === pluginId;
@@ -1422,10 +1425,10 @@ async function applyLoadedCandidate(
   if (entry !== undefined)
     state.uses.set(pluginId, usedUiProviders(facts, entry));
   clients.commit();
-  deps.setRegistrations(
-    pluginId,
-    appContext ? Object.assign(collected, { appContext }) : collected,
-  );
+  const registrations: PluginRegistrationSet = appContext
+    ? Object.assign(collected, { appContext })
+    : collected;
+  deps.setRegistrations(pluginId, registrations);
   if (replacesActiveGeneration) deps.flushSlotBatch();
   state.records.set(pluginId, record);
   state.appliedHashes.set(pluginId, candidate.bundle.hash);
