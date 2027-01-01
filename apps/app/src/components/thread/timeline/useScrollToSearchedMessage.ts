@@ -99,10 +99,12 @@ function findMessageSeqRowPath(
   return null;
 }
 
+type SearchTargetRow = SeqAnchoredRow | "deferred" | null;
+
 function findDeepestSeqAnchoredRow(
   rows: readonly SeqAnchoredRow[],
   seq: number,
-): SeqAnchoredRow | null {
+): SearchTargetRow {
   return (
     findMessageSeqRowPath(rows, seq)?.at(-1) ??
     findDeepestContainingRow(rows, seq)
@@ -113,7 +115,7 @@ function findSearchTargetRow(
   rows: readonly SeqAnchoredRow[],
   seq: number,
   match: SearchMessageTarget["match"],
-): SeqAnchoredRow | null {
+): SearchTargetRow {
   return match === "message"
     ? (findMessageSeqRowPath(rows, seq)?.at(-1) ?? null)
     : findDeepestSeqAnchoredRow(rows, seq);
@@ -122,14 +124,14 @@ function findSearchTargetRow(
 function findDeepestContainingRow(
   rows: readonly SeqAnchoredRow[],
   seq: number,
-): SeqAnchoredRow | null {
+): SearchTargetRow {
   for (const row of rows) {
     if (!containsSeq(row, seq)) {
       continue;
     }
     const nestedRows = getNestedRows(row);
     if (nestedRows === null) {
-      return null;
+      return "deferred";
     }
     return findDeepestContainingRow(nestedRows, seq) ?? row;
   }
@@ -384,21 +386,23 @@ export function useScrollToSearchedMessage(
   const targetMatch = target?.match ?? null;
   const targetSeq = target?.seq ?? null;
   const targetThreadId = target?.threadId ?? null;
-  const targetLeafRow =
+  const targetRow =
     targetSeq === null || targetMatch === null
       ? null
       : findSearchTargetRow(rows, targetSeq, targetMatch);
   const targetDeferredRow =
-    targetLeafRow !== null || targetSeq === null
+    targetRow !== null || targetSeq === null
       ? null
       : (findDeferredContainingRowPath(rows, targetSeq)?.at(-1) ?? null);
-  const revealRow = targetLeafRow ?? targetDeferredRow;
-  const flashesRevealRow = targetLeafRow !== null;
+  const revealRow =
+    targetRow === "deferred" ? null : (targetRow ?? targetDeferredRow);
+  const flashesRevealRow = targetRow !== null && targetRow !== "deferred";
   const loadedRange = useMemo(() => getRowsSeqRange(rows), [rows]);
   const targetIsOlderThanLoadedRows =
     loadedRange !== null && targetSeq !== null && targetSeq < loadedRange.max;
   const targetIsMissing =
-    revealRow === null &&
+    targetRow === null &&
+    targetDeferredRow === null &&
     loadedRange !== null &&
     (targetMatch === "message" || targetIsOlderThanLoadedRows);
   const canLoadOlderTarget = targetIsOlderThanLoadedRows && hasOlderRows;
@@ -409,7 +413,7 @@ export function useScrollToSearchedMessage(
     !isLoadingOlderRows &&
     !isCatchingUpRows;
   if (
-    targetIsNotFound &&
+    (targetIsNotFound || targetRow === "deferred") &&
     targetLocationKey !== null &&
     settledLocationKey !== targetLocationKey
   ) {
@@ -426,6 +430,7 @@ export function useScrollToSearchedMessage(
       targetLocationKey === null ||
       targetMatch === null ||
       targetSeq === null ||
+      targetRow === "deferred" ||
       handledKeyRef.current === targetLocationKey
     ) {
       return;
@@ -538,6 +543,7 @@ export function useScrollToSearchedMessage(
     targetThreadId,
     targetIsNotFound,
     revealRow,
+    targetRow,
     threadId,
   ]);
   return isInitialRevealPending;

@@ -22,7 +22,11 @@ import {
   RUNTIME_EXPORT_MANIFEST,
   RUNTIME_PACKAGE_VERSIONS,
 } from "./generated/runtime-export-manifest.generated.js";
-import type { PluginBuildToolchain } from "./toolchain.js";
+import {
+  acquirePluginCompiler,
+  type PluginCompiler,
+  type PluginBuildToolchain,
+} from "./toolchain.js";
 import { createPluginArtifactMeta } from "./plugin-artifact-meta.js";
 import {
   isRecord,
@@ -265,6 +269,67 @@ async function installedPackageVersion(
   return null;
 }
 
+function appSourceWarnings(source: string): string[] {
+  const warnings: string[] = [];
+  const migration =
+    "See bb-plugin-authoring, frontend-registration.md#tab-api-migration.";
+  if (/\.\s*threadPanelAction\s*\(/u.test(source)) {
+    warnings.push(
+      `threadPanelAction is retired from SDK typings. Use app.slots.experimental_tab({ context: { kind: "thread" }, availability: "action", id, title, icon, component, run }). Existing bundles remain supported. ${migration}`,
+    );
+  }
+  if (/\bfixedTabs\s*:/u.test(source) && /\.\s*navPanel\s*\(/u.test(source)) {
+    warnings.push(
+      `navPanel.fixedTabs is retired from SDK typings. Register each tab with app.slots.experimental_tab({ context: { kind: "nav-panel", panelId }, availability: "fixed", id, title, icon, component }). Existing bundles remain supported. ${migration}`,
+    );
+  }
+  if (/\.\s*experimental_threadHeaderAction\b/u.test(source)) {
+    warnings.push(
+      `experimental_threadHeaderAction is retired from SDK typings. Register a thread action with placement "header" instead: app.slots.experimental_threadAction({ id, title, icon, group, placement: "header", item }). Existing plugins remain supported. See bb-plugin-authoring, frontend-registration.md#a-button-in-the-thread-header.`,
+    );
+  }
+
+  return [...warnings, ...retiredSdkMemberWarnings(source)];
+}
+
+function appInputPaths(metafile: Metafile, rootDir: string): string[] {
+  return Object.keys(metafile.inputs)
+    .filter(
+      (input) =>
+        !input.startsWith(`${SHIM_NAMESPACE}:`) &&
+        !input.startsWith(`${ZOD_LOCALE_STUB_NAMESPACE}:`) &&
+        !input.startsWith("(disabled):"),
+    )
+    .map((input) => resolve(rootDir, input));
+}
+
+export async function appInputWarnings(
+  paths: readonly string[],
+  rootDir: string,
+  readSource = (path: string) => readFile(path, "utf8"),
+): Promise<string[]> {
+  const sources = paths.filter(
+    (path) =>
+      /\.[cm]?[jt]sx?$/u.test(path) &&
+      !path.includes(`${sep}node_modules${sep}`),
+  );
+  const warnings: string[] = [];
+  const batchSize = 16;
+  for (let i = 0; i < sources.length; i += batchSize) {
+    const batch = sources.slice(i, i + batchSize);
+    const results = await Promise.all(
+      batch.map(async (path) =>
+        appSourceWarnings(await readSource(path)).map(
+          (message) =>
+            `${relative(rootDir, path).split(sep).join("/")}: ${message}`,
+        ),
+      ),
+    );
+    warnings.push(...results.flat());
+  }
+  return warnings;
+}
+
 export function runtimeShimPlugin(
   pluginSdkAppModuleUrl?: string,
   { hostProvidedZod }: { hostProvidedZod: boolean } = {
@@ -274,53 +339,6 @@ export function runtimeShimPlugin(
   return {
     name: "bb-plugin-runtime-shims",
     setup(build) {
-      build.onLoad(
-        { filter: /\.[cm]?[jt]sx?$/, namespace: "file" },
-        async (args) => {
-          if (
-            args.path.includes("/node_modules/") ||
-            args.path.includes("\\node_modules\\")
-          )
-            return undefined;
-          const source = await readFile(args.path, "utf8");
-          const warnings = [];
-          const migration =
-            "See bb-plugin-authoring, frontend-registration.md#tab-api-migration.";
-          if (/\.\s*threadPanelAction\s*\(/u.test(source)) {
-            warnings.push({
-              text: `threadPanelAction is retired from SDK typings. Use app.slots.experimental_tab({ context: { kind: "thread" }, availability: "action", id, title, icon, component, run }). Existing bundles remain supported. ${migration}`,
-            });
-          }
-          if (
-            /\bfixedTabs\s*:/u.test(source) &&
-            /\.\s*navPanel\s*\(/u.test(source)
-          ) {
-            warnings.push({
-              text: `navPanel.fixedTabs is retired from SDK typings. Register each tab with app.slots.experimental_tab({ context: { kind: "nav-panel", panelId }, availability: "fixed", id, title, icon, component }). Existing bundles remain supported. ${migration}`,
-            });
-          }
-          if (/\.\s*experimental_threadHeaderAction\b/u.test(source)) {
-            warnings.push({
-              text: `experimental_threadHeaderAction is retired from SDK typings. Register a thread action with placement "header" instead: app.slots.experimental_threadAction({ id, title, icon, group, placement: "header", item }). Existing plugins remain supported. See bb-plugin-authoring, frontend-registration.md#a-button-in-the-thread-header.`,
-            });
-          }
-          for (const text of retiredSdkMemberWarnings(source)) {
-            warnings.push({ text });
-          }
-          if (warnings.length === 0) return undefined;
-          return {
-            contents: source,
-            loader: args.path.endsWith("tsx")
-              ? "tsx"
-              : args.path.endsWith("ts")
-                ? "ts"
-                : args.path.endsWith("jsx")
-                  ? "jsx"
-                  : "js",
-            warnings,
-          };
-        },
-      );
       const resolutions = new Map<string, Promise<ResolveResult>>();
       const versions = new Map<string, Promise<string | null>>();
       build.onStart(() => {
@@ -603,26 +621,6 @@ async function buildTailwindCss(
   );
 }
 
-async function bundledInputPaths(
-  metafile: Metafile,
-  absWorkingDir: string,
-): Promise<Set<string>> {
-  const paths = new Set<string>();
-  await Promise.all(
-    Object.keys(metafile.inputs).map(async (input) => {
-      if (
-        input.startsWith(`${SHIM_NAMESPACE}:`) ||
-        input.startsWith(`${ZOD_LOCALE_STUB_NAMESPACE}:`) ||
-        input.startsWith("(")
-      ) {
-        return;
-      }
-      paths.add(await realpath(resolve(absWorkingDir, input)));
-    }),
-  );
-  return paths;
-}
-
 function outputRuntimeSlots(inputs: Record<string, unknown>): string[] {
   const prefix = `${SHIM_NAMESPACE}:`;
   const slots: string[] = [];
@@ -828,15 +826,15 @@ export async function buildPluginApp(
   let migrationWarnings: string[] = [];
   let chunkPaths: string[] = [];
   const stageDir = await mkdtemp(join(distDir, ".stage-"));
+  let compiler: PluginCompiler | undefined;
   try {
     const stagedJsPath = join(stageDir, PLUGIN_APP_ENTRY_FILE);
     const stagedCssPath = join(stageDir, "app.css");
     const stagedMetaPath = join(stageDir, "app.meta.json");
     const stagedChunkDir = join(stageDir, PLUGIN_APP_CHUNK_DIRECTORY);
 
-    const esbuild = (await import(
-      toolchain.esbuild
-    )) as typeof import("esbuild");
+    compiler = await acquirePluginCompiler(toolchain);
+    const { esbuild } = compiler;
     const bundle = await esbuild.build({
       entryPoints: { app: appEntry },
       outdir: stageDir,
@@ -874,6 +872,8 @@ export async function buildPluginApp(
           ? warning.text
           : `${warning.location.file}:${warning.location.line}: ${warning.text}`,
       );
+    const inputPaths = appInputPaths(bundle.metafile, rootDir);
+    migrationWarnings.push(...(await appInputWarnings(inputPaths, rootDir)));
     const builtJs = (
       await Promise.all(
         [PLUGIN_APP_ENTRY_FILE, ...graph.chunks].map((file) =>
@@ -903,7 +903,7 @@ export async function buildPluginApp(
     const authoredCss = authoredCssParts.join("\n");
     const bundledInputs: ReadonlySet<string> =
       dependencySources.length > 0
-        ? await bundledInputPaths(bundle.metafile, rootDir)
+        ? new Set(await Promise.all(inputPaths.map((path) => realpath(path))))
         : new Set();
     const tailwindCss = (
       await buildTailwindCss(
@@ -959,6 +959,7 @@ export async function buildPluginApp(
     await removeChunksExcept(chunkDir, new Set(chunkFiles));
     chunkPaths = graph.chunks.map((file) => join(distDir, file));
   } finally {
+    compiler?.release();
     await rm(stageDir, { recursive: true, force: true });
   }
   return { jsPath, cssPath, metaPath, chunkPaths, migrationWarnings };

@@ -1,4 +1,14 @@
-import { audioSdp, emoji } from "../contract";
+import { readPost, postText } from "./posts";
+import {
+  audioSdp,
+  emoji,
+  fileId,
+  picker,
+  type Choice,
+  type Attachments,
+} from "../contract";
+import { download, fileDetails, location } from "./files";
+import { connector } from "./connector";
 import { encodeAppearance } from "./appearance";
 import { z } from "zod";
 import type { Session } from "./auth";
@@ -97,6 +107,10 @@ function callDetails(value: unknown): CallSummary["calls"] {
   ];
 }
 const message = z.object({
+  message_metadata: z
+    .object({ option_picker: picker.nullish().catch(null) })
+    .nullish()
+    .catch(null),
   generation: z.object({ status: z.string() }).nullish().catch(null),
   id: key,
   role: z.string(),
@@ -385,6 +399,15 @@ export function client(session: Session, signal: AbortSignal, request = fetch) {
           return [];
         const attachments = m.content?.attachments ?? [];
         const calls = attachments.flatMap(callDetails);
+        const files = attachments.flatMap(fileDetails);
+        const groups = attachments
+          .map(readPost)
+          .filter((group) => group.length);
+        const posts = groups.flat();
+        const options =
+          m.account_user_id === b.member
+            ? m.message_metadata?.option_picker
+            : null;
         const body = m.content?.text?.trim() ?? "";
         const pending =
           calls.length > 0 &&
@@ -392,7 +415,9 @@ export function client(session: Session, signal: AbortSignal, request = fetch) {
             /^Summarizing your call(?:…|\.{3})$/i.test(body));
         const summary = [
           pending ? null : body,
-          attachments.length > calls.length ? "[Attachment]" : null,
+          attachments.length > calls.length + files.length + groups.length
+            ? "[Attachment]"
+            : null,
         ]
           .filter(Boolean)
           .join("\n");
@@ -400,7 +425,7 @@ export function client(session: Session, signal: AbortSignal, request = fetch) {
           calls.length && m.account_user_id === user
             ? { calls, summary, pending }
             : null;
-        const text = [
+        const caption = [
           ...calls.map(({ label, duration }) =>
             duration ? label + " · " + duration : label,
           ),
@@ -408,12 +433,27 @@ export function client(session: Session, signal: AbortSignal, request = fetch) {
         ]
           .filter(Boolean)
           .join("\n");
+        const media: Attachments | null =
+          files.length || posts.length || options
+            ? {
+                messageId: m.id,
+                caption,
+                files,
+                ...(posts.length ? { posts } : {}),
+                ...(options ? { picker: options } : {}),
+              }
+            : null;
+        const text =
+          [caption, ...posts.map(postText), ...(options?.options ?? [])]
+            .filter(Boolean)
+            .join("\n") || files.map((f) => f.name).join("\n");
         return text
           ? [
               {
                 id: m.id,
                 mine: m.account_user_id === user,
                 call,
+                attachments: media,
                 text,
                 at: Date.parse(m.created_at),
                 request: m.request_id,
@@ -459,9 +499,17 @@ export function client(session: Session, signal: AbortSignal, request = fetch) {
       more: false,
     };
   }
-  async function send(b: Binding, text: string, id: string) {
+  async function send(b: Binding, text: string, id: string, choice?: Choice) {
     const ack = await call(message, bound(b) + "/messages", {
       content: { text, attachments: [] },
+      ...(choice
+        ? {
+            reply_to: { message_id: choice.messageId },
+            message_metadata: {
+              option_picker: { selection: choice.selection },
+            },
+          }
+        : {}),
       request_id: id,
       idempotency_token: id,
     });
@@ -476,10 +524,9 @@ export function client(session: Session, signal: AbortSignal, request = fetch) {
       );
     return ack.id;
   }
-  async function voice(b: Binding, offer: string, ready: () => Promise<void>) {
+  async function personal(b: Binding) {
     bound(b);
-    if (b.dot.shared)
-      throw new DotsError("Only personal Dots support calls here.");
+    if (b.dot.shared) throw new DotsError("Choose a personal Dot.");
     const path = "tbo/" + key.parse(b.dot.id);
     const dot = await call(entry, path);
     if (
@@ -490,7 +537,11 @@ export function client(session: Session, signal: AbortSignal, request = fetch) {
       dot.is_paused ||
       dot.created_by_me === false
     )
-      throw new DotsError("This Dot is not available for a call.");
+      throw new DotsError("This Dot is not available.");
+    return { path, dot };
+  }
+  async function voice(b: Binding, offer: string, ready: () => Promise<void>) {
+    const { path, dot } = await personal(b);
     await ready();
     const response = await raw(path + "/voice/calls", {
       sdp: audioSdp.parse(offer),
@@ -570,10 +621,20 @@ export function client(session: Session, signal: AbortSignal, request = fetch) {
     });
   }
   return {
+    connector: connector(raw),
+    async file(b: Binding, id: string) {
+      const info = await call(
+        location,
+        bound(b) + "/files/" + fileId.parse(id),
+      );
+      if (info.id !== id) throw new DotsError("Unexpected Dot file.");
+      return download(info, raw, request, active);
+    },
     verify,
     list,
     open,
     check,
+    personal,
     history,
     archive,
     send,

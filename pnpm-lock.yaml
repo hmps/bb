@@ -2021,6 +2021,9 @@ importers:
       bb-plugin-bb--github-star:
         specifier: workspace:*
         version: link:../../plugins/github-star
+      bb-plugin-bb--grok-bot:
+        specifier: workspace:*
+        version: link:../../plugins/grok-bot
       bb-plugin-bb--harness:
         specifier: workspace:*
         version: link:../../plugins/bb-harness
@@ -3096,6 +3099,9 @@ importers:
       bb-plugin-bb--harness:
         specifier: workspace:*
         version: link:../../plugins/bb-harness
+      bb-plugin-bb--mcp:
+        specifier: workspace:*
+        version: link:../../plugins/mcp
       bb-plugin-bb--provider-usage:
         specifier: workspace:*
         version: link:../../plugins/provider-usage
@@ -3105,6 +3111,9 @@ importers:
       bb-plugin-bb-account:
         specifier: workspace:*
         version: link:../../plugins/bb-account
+      bb-plugin-connect:
+        specifier: workspace:*
+        version: link:../../plugins/connect
       bb-plugin-provider-retry:
         specifier: workspace:*
         version: link:../../plugins/provider-retry
@@ -4528,6 +4537,9 @@ importers:
       '@bb/shared-ui':
         specifier: workspace:*
         version: link:../../packages/shared-ui
+      ws:
+        specifier: ^8.23.1
+        version: 8.23.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -4559,6 +4571,9 @@ importers:
       '@types/react-dom':
         specifier: ^19.3.0
         version: 19.3.0(@types/react@19.3.3)
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       better-sqlite3:
         specifier: 13.0.3
         version: 13.0.3
@@ -5237,6 +5252,9 @@ importers:
       '@get-bb/plugin':
         specifier: workspace:*
         version: link:../../packages/plugin
+      '@get-bb/plugins':
+        specifier: workspace:*
+        version: link:../../packages/plugins
       '@testing-library/dom':
         specifier: ^10.4.2
         version: 10.4.2
@@ -5870,6 +5888,67 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.5)(@vitest/coverage-v8@5.1.2)(jsdom@29.1.1(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.20.5)(@typescript/typescript6@6.0.2))(vite@8.4.1(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
+  plugins/grok-bot:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@bb/plugin-build':
+        specifier: workspace:*
+        version: link:../../packages/plugin-build
+      '@get-bb/plugin':
+        specifier: workspace:*
+        version: link:../../packages/plugin
+      '@get-bb/plugins':
+        specifier: workspace:*
+        version: link:../../packages/plugins
+      '@testing-library/dom':
+        specifier: ^10.4.2
+        version: 10.4.2
+      '@testing-library/react':
+        specifier: ^16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/better-sqlite3':
+        specifier: ^9.6.0
+        version: 9.6.0
+      '@types/node':
+        specifier: ^22.20.5
+        version: 22.20.5
+      '@types/react':
+        specifier: ^19.3.3
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.3.0
+        version: 19.3.0(@types/react@19.3.3)
+      better-sqlite3:
+        specifier: 13.0.3
+        version: 13.0.3
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+      jsdom:
+        specifier: ^29.1.1
+        version: 29.1.1(@noble/hashes@2.4.0)
+      just-bash:
+        specifier: 3.6.5
+        version: 3.6.5(supports-color@10.2.2)
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.3.1
+        version: 19.3.1(react@19.3.1)
+      tsrs:
+        specifier: 0.18.0-ts7.1.0-dev.20260929
+        version: 0.18.0-ts7.1.0-dev.20260929
+      typescript:
+        specifier: npm:@typescript/typescript6@^6.0.2
+        version: '@typescript/typescript6@6.0.2'
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.5)(@vitest/coverage-v8@5.1.2)(jsdom@29.1.1(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.20.5)(@typescript/typescript6@6.0.2))(vite@8.4.1(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+
   plugins/inline-vis:
     dependencies:
       '@bb/shared-ui':
@@ -6067,9 +6146,6 @@ importers:
       '@get-bb/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
-      '@get-bb/plugins':
-        specifier: workspace:*
-        version: link:../../packages/plugins
       '@modelcontextprotocol/client':
         specifier: ^2.6.0
         version: 2.6.0
@@ -6079,6 +6155,9 @@ importers:
       '@types/node':
         specifier: ^22.20.5
         version: 22.20.5
+      bb-plugin-bb-account:
+        specifier: workspace:*
+        version: link:../bb-account
       better-sqlite3:
         specifier: 13.0.3
         version: 13.0.3
@@ -8177,6 +8256,9 @@ importers:
       '@types/react-dom':
         specifier: ^19.3.0
         version: 19.3.0(@types/react@19.3.3)
+      bb-plugin-navigation:
+        specifier: workspace:*
+        version: link:../navigation
       better-sqlite3:
         specifier: 13.0.3
         version: 13.0.3

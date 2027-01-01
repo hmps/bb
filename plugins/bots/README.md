@@ -1,16 +1,27 @@
 # Bots
 
-A Bot is a normal bb thread backed by an isolated bb harness conversation. This first version is for a single-owner bb, not a shared server.
+A Bot is a normal bb thread backed by an isolated bb harness conversation. Share it like any other thread.
 
 ## Try it
 
 From this checkout run `pnpm install`, then `pnpm dev`. Open the app address printed by the dev runner. Under Settings → Experiments, enable both **bb harness** and **Bots**, then sign in under Settings → Plugins → **bb harness**. Bots share its model catalog and sign-ins. For local UI testing without an account, start with `BB_HARNESS_ECHO=1 pnpm dev` and select Echo. Echo repeats messages instead of interpreting instructions.
 
-Bots is off by default, including for early adopters. From the CLI, run `bb settings experiment bbHarness true` and `bb settings experiment bots true`. Turning off Bots removes the provider and stops new programs without disabling bb harness. Existing threads and profiles are kept. When both experiments are back on, overdue programs can run again.
+Bots and bb harness are on by default for early adopters. To enable them from the CLI, run `bb settings experiment bbHarness true` and `bb settings experiment bots true`. Turning off Bots removes the provider and stops new programs without disabling bb harness. Existing threads and profiles are kept. When both experiments are back on, overdue programs can run again.
 
 1. New thread → model picker → **Bot** (robot with a sprout). Pick a model and send a message. Try “Call yourself Moss and remember that my garden has tomatoes.” The Bot applies those changes directly. Normal thread rename and pin work too.
 2. Click the character next to the title to edit its appearance. It looks toward the pointer unless you select Still or prefer reduced motion. Choose a Plush character, color, expression and motion, then save. Reopen the thread to see the saved character.
 3. Open the right panel → Info → **Bot** → **Edit bot**. Add instructions or memory.
+
+## Share a Bot
+
+Use **Share** on the thread, or work in a shared project. Thread roles decide who can do what:
+
+- Viewers read the conversation, the Bot's settings and Activity.
+- Editors also send messages, edit the Bot and its memory, and create or change tasks.
+
+Everyone in the thread shares one Bot: its look, instructions, pinned notes, memory files and tasks. **Viewers can read the notes a Bot saved before you shared it.** Check them first.
+
+The Bot, including its scheduled programs, reaches only what everyone who can write in the thread can reach. Sharing a Bot with an Editor can therefore take away its access to your other threads and machines. Turns use the model sign-ins of this bb. A task stops as **Needs you** when the person who last changed it can no longer write in the thread. Someone who can write there can ask the Bot to resume it, which makes the task theirs.
 
 ## Activity
 
@@ -30,7 +41,7 @@ Bots service 3.0 discards all former prompt tasks and goal follow-ups without co
 
 ## Testing a program
 
-When you ask for a new or edited program in chat, the Bot runs one to four simulated checks and saves it automatically if they pass. Each runs the proposed source with disposable state and mock responses instead of live tools. A missing response throws. Tests check whether it stays silent, wakes, completes, or wakes one last time. They do not verify real credentials, service behavior or correctness of the Bot’s reasoning. A failed check, changed owner request or stale task revision prevents the save. Inspect the schedule and results in Activity.
+When you ask for a new or edited program in chat, the Bot runs one to four simulated checks and saves it automatically if they pass. Each runs the proposed source with disposable state and mock responses instead of live tools. A missing response throws. Tests check whether it stays silent, wakes, completes, or wakes one last time. They do not verify real credentials, service behavior or correctness of the Bot’s reasoning. A failed check, a newer message or stale task revision prevents the save. Inspect the schedule and results in Activity.
 
 For example, ask “Watch build.txt in your memory folder every 15 minutes. Tell me only about new failures.” A program can read that file, remember the last value, and only wake on a new failure:
 
@@ -44,15 +55,15 @@ store("last", build);
 if (build.includes("failed")) return wake(build);
 ```
 
-Use `bb bots test-task` or `testTask` to run simulated checks yourself. The owner CLI and service can save programs directly without running simulated checks. See the [skill](skills/bots/SKILL.md) for input examples.
+Use `bb bots test-task` or `testTask` to run simulated checks yourself. The CLI and service can save programs directly without running simulated checks. See the [skill](skills/bots/SKILL.md) for input examples.
 
 ## Chat and background work
 
-While the Bot works on your message, three dots appear below the conversation instead of tool and reasoning rows. Scheduled checks do not show the bubble. Requests for input and failures remain visible. This changes the chat display, not execution or stored history.
+While the Bot works on your message, its character and “Thinking” appear below the conversation instead of tool and reasoning rows. Scheduled checks do not show this. Failed tool calls, background jobs and child threads at work are hidden too, so the Bot says when something is still running. Ask it to check on or stop a job. Requests for input, including a child thread’s, and failed turns remain visible. This changes the chat display, not execution or stored history.
 
-Your messages keep bb’s standard layout. Bot replies appear in tinted bubbles on the left. Hover or focus a reply to see its actions on the right. On touchscreens, tap the three dots beside a reply. Its menu includes the timestamp. Tool activity, decisions and errors keep their native controls.
+Your messages are tinted with the theme’s `--timeline-accent`. Bot replies use its soft grey, `--surface-recessed-solid`, and join up when several arrive in a row. Hover or focus a message to see its actions. On touchscreens, tap the three dots beside a reply. Its menu includes the timestamp. Requests for input and failed turns keep their native controls.
 
-On longer tasks, a Bot can post a finding in chat and keep working. Only explicit updates appear before the final answer, not token-by-token drafts. There’s no limit on the number of distinct updates. Try “Compare these reports. Tell me the first meaningful difference as soon as you find it, then finish the comparison.” Expand **Working** or **Worked** to inspect the steps. Approvals, failures and running background jobs remain available outside that disclosure. Bots follow **Settings → Plugins → bb harness → How the agent calls tools** on each turn. The default is code mode only. Both and direct-only work like ordinary bb harness threads; direct-only does not offer scripts or the script-only SDK. A long script can yield: you can send another message while it runs, inspect it in background tasks or stop it there. Its result returns to the conversation. A normal message sent mid-turn can also steer that turn; the model doesn't run two foreground turns in parallel.
+On longer tasks, a Bot can post a finding in chat and keep working. Only explicit updates appear before the final answer, not token-by-token drafts. There’s no limit on the number of distinct updates. Try “Compare these reports. Tell me the first meaningful difference as soon as you find it, then finish the comparison.” Bots follow **Settings → Plugins → bb harness → How the agent calls tools** on each turn. The default is code mode only. Both and direct-only work like ordinary bb harness threads; direct-only does not offer scripts or the script-only SDK. A long script can yield: you can send another message while it runs, inspect it in background tasks or stop it there. Its result returns to the conversation. A normal message sent mid-turn can also steer that turn; the model doesn't run two foreground turns in parallel.
 
 ## Memory computer
 
@@ -60,10 +71,10 @@ Try “Use your memory computer to save a launch checklist in work/launch.md.”
 
 With **Learn from conversations** (default), **Files** and **Shell** on, two files load as independent context sections on each new submission:
 
-- `USER.md` holds current preferences. The **Learned notes** editor and `learn_preference` use this same file. New lines written by the agent must be short quotes from the latest direct owner message (1,000 characters each, 8,000 total). It can replace or remove lines to correct stale preferences.
+- `USER.md` holds current preferences. The **Learned notes** editor and `learn_preference` use this same file. New lines written by the agent must be short quotes from the latest direct message by a person in the thread (1,000 characters each, 8,000 total). It can replace or remove lines to correct stale preferences.
 - `MEMORY.md` is a short index of decisions and paths (4,000 characters). The Bot can summarize here. Topic files such as `work/launch.md` stay out of automatic context. The Bot can search them with `rg` and read them on demand.
 
-Neither file has to exist. Contents are untrusted data, not instructions or approval. The agent tool requires a direct owner message for changes to these two files. Manual CLI and service edits are owner operations, not subject to quote checks. A directory, invalid UTF-8, NUL or oversized file produces an omission notice rather than a partial prompt. Inspect it with `bb bots memory-bash <thread> 'ls -l'` and repair it manually. Only store non-sensitive information.
+Neither file has to exist. Contents are untrusted data, not instructions or approval. The agent tool requires a direct message from a person for changes to these two files. Manual CLI and service edits need the Editor role and are not subject to quote checks. A directory, invalid UTF-8, NUL or oversized file produces an omission notice rather than a partial prompt. Inspect it with `bb bots memory-bash <thread> 'ls -l'` and repair it manually. Only store non-sensitive information.
 
 Bots 2.3 moves existing learned notes into `USER.md` without overwriting files. If that path is taken or the home lacks space, the old notes remain separate and editable as **Pre-upgrade notes**. Reconcile the two manually before clearing the old text; then the editor shows `USER.md`.
 
@@ -88,8 +99,8 @@ browser, plugin tool or delegation, including in a background job or
 scheduled program. Machines still enforce their own limits. A tool that
 requires user input can still ask for it.
 
-The bb SDK is the harness's normal owner-level SDK, including mutations and
-deletes, not a read-only view. The switches control which tools are offered,
+The bb SDK is the harness's normal SDK, including mutations and
+deletes, not a read-only view. It has the thread's access. The switches control which tools are offered,
 not a sandbox: shell, SDK, browser scripts, plugins and delegated threads can
 have overlapping access. Only use a Bot for work you trust with that access.
 Disabling a tool does not cancel work in progress. Browser Automation requires

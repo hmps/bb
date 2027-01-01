@@ -102,16 +102,19 @@ folds reasoning and tools, leaving messages alone. For an icon alone, use
 one of the two for the same agent.
 
 With `@get-bb/plugin` 1.0.0-rc.16 and SDK 0.6.360, pass
-`message: ChatMessage` to `agentPresentation.add` to render assistant replies
-and provider inputs presented as user messages. bb never passes locally
-authored prompts to the renderer. For transient content like a typing
+`message: ChatMessage` to `agentPresentation.add` to render the conversation in
+your agent's threads: assistant replies and people's messages, whether sent from
+bb or imported by the provider. Messages from other agents, automations and bb
+itself keep bb's layout. For transient content like a typing
 indicator, `timelineFooter` receives the thread ID after the messages.
 
 With `@get-bb/plugin` 1.0.0-rc.17 and SDK 0.6.361, `activity: "hidden"`
-omits routine reasoning, tools and the native working indicator. Use
-`completedTurnDisplay: "flat"` so the app can distinguish individual rows.
-Messages, failures, notices and requests for input stay visible. This changes
-presentation, not stored history or permissions. The footer receives
+omits reasoning, tools (including failed and interrupted calls) and the native
+working indicator. Use `completedTurnDisplay: "flat"` so the app can distinguish
+individual rows. Background jobs, workflows, subagents and to-dos are hidden too, in the timeline
+and above the composer, so your agent should say when work is still running.
+Messages, turn failures, notices and requests for input stay visible. This changes presentation, not stored history
+or permissions. The footer receives
 `{ threadId, working }`: use `working` for bb's normal in-progress state and
 the provider's own state for remote typing or quiet background turns.
 

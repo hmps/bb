@@ -4,19 +4,14 @@ import { expect, it } from "vitest";
 
 const root = join(import.meta.dirname, "../../../../plugins");
 
-/**
- * What only the owner of a bb may use. A part that is neither here nor says
- * `access` was forgotten: decide who may use it when several people share a bb.
- */
 const ownerOnly = {
   services: [
     "account-pool",
     "account-pool/retry",
     "account-pool/route",
     "account-pool/usage",
-    "bb--bots",
-    "bb--dots",
     "bb--harness",
+    "bb--mcp",
     "bb--mcp-gateway",
     "bb--provider-usage/usage",
     "bb--storage-retention",
@@ -39,6 +34,26 @@ const ownerOnly = {
     "theme-preview",
   ],
   members: [
+    "bb--dots.status",
+    "bb--dots.connect",
+    "bb--dots.disconnect",
+    "bb--dots.bbConnection",
+    "bb--dots.setupBb",
+    "bb--dots.links",
+    "bb--dots.add",
+    "bb--dots.list",
+    "bb--dots.voice",
+    "bb--dots.activity",
+    "bb--grok-bot.status",
+    "bb--grok-bot.connect",
+    "bb--grok-bot.disconnect",
+    "bb--grok-bot.bbAccess",
+    "bb--grok-bot.setupBb",
+    "bb--grok-bot.removeBb",
+    "bb--grok-bot.links",
+    "bb--grok-bot.add",
+    "bb--grok-bot.list",
+    "bb--grok-bot.answerApproval",
     "bb--github-pr-status.markReady",
     "bb--github-pr-status.markDraft",
     "bb--github-pr-status.merge",
@@ -47,19 +62,19 @@ const ownerOnly = {
     "environment-git-worktree.setWarmPoolHostSize",
     "environment-git-worktree.setWarmPoolFolders",
     "environment-git-worktree.warmPoolsChanged",
-    // Other plugins on the server hear it; the app has its own service.
+
     "tasks.changed",
   ],
   commands: [
     "account",
     "acp",
     "ai",
-    "bots",
     "concurrency-limit",
     "connect",
     "docs",
     "dots",
     "github",
+    "grok-bot",
     "instructions",
     "keep-awake",
     "mcp",
@@ -115,7 +130,6 @@ it("says for every call and event of bb's plugins who may use it", async () => {
         "on" in value,
     );
     for (const { id, on, members } of exported) {
-      // Machine services take calls from the server, and the owner's app.
       if (on !== "server") continue;
       for (const [name, member] of Object.entries(members)) {
         if (["local", "slot", "hook"].includes(member.kind)) continue;

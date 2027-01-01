@@ -270,9 +270,12 @@ continued.
 `bb settings experiment dots true` enables the built-in Dots plugin. Connect
 ChatGPT and add individual conversations in Settings → Plugins → Dots. Turning
 it off stops sync without deleting imported threads.
+`bb settings experiment grokBot true` enables the built-in Grok Bot plugin. Sign
+in and add individual bots in Settings → Plugins → Grok Bot, or with
+`bb grok-bot add`. Turning it off stops sync without deleting imported threads.
 
-`bots` adds Bot to the model picker for personal threads with memory, goals and
-scheduled check-ins. It requires `bbHarness` and a single-user bb. Enable it
+`bots` adds Bot to the model picker for threads with memory, goals and scheduled
+check-ins. Share a Bot like any other thread. It requires `bbHarness`. Enable it
 with `bb settings experiment bots true`. Turning it off stops new check-ins
 but keeps existing threads and schedules.
 `sharing` lets you invite other people to this bb and choose what each may see and
@@ -285,8 +288,8 @@ rebuilding and removes the kept rows.
 `bb settings general earlyAdopter on` (Settings → Experiments → Become an early
 adopter) turns on the experiments marked Early adopter, currently
 `compactExpiredCache`, `pluginUpdates`, `serverRoutes`, `inlineVisEmbedAssets`,
-`replyToThreads`, `bbHarness`, `sidebarPagination`, and `storedTimeline`; an
-experiment you set yourself keeps your value.
+`replyToThreads`, `bbHarness`, `bots`, `dots`, `grokBot`, `sidebarPagination`, and
+`storedTimeline`. An experiment you set yourself keeps your value.
 
 Launcher settings
 
@@ -481,9 +484,12 @@ that don't fit; Settings → Appearance → Sidebar footer, or right-clicking an
 action, edits the footer.
 
 The command palette's thread search has its own Active/Archived filter, which
-is browser-local: it is not a server setting or a CLI/SDK option. The sidebar
-lists archived threads in the Archived section at its end, which the Thread
-list plugin's `showArchived` preference opens and closes.
+is browser-local: it is not a server setting or a CLI/SDK option. In the sidebar,
+use Filter for Active, Archived or both (`threadLifecycles`). Select both to
+see archived children under their active parents. The Archived button opens
+a separate view grouped by archive date (`showArchived`). The back arrow beside
+Archived restores the filtered list. Uncheck Archived in Customize list to move the
+button into More (`hiddenGroups` includes `archived`).
 
 Sidebar width and open state are per window and stay local to the browser.
 
