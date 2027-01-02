@@ -4,20 +4,20 @@ const timestamp = z.int().positive().max(8640000000000000);
 const spec = z.strictObject({
   title: z.string().trim().min(1).max(120),
   description: z.string().trim().min(1).max(2000),
-  code: z.string().trim().min(1).max(16384),
+  code: z.string().trim().min(1).max(65536),
   at: timestamp.optional(),
   everyMinutes: z.int().min(5).max(525600).optional(),
 });
 export const checks = z
   .array(
     z.strictObject({
-      fixtures: z.string().max(16384).optional(),
-      state: z.string().max(16384).optional(),
+      fixtures: z.string().max(65536).optional(),
+      state: z.string().max(65536).optional(),
       expect: z.enum(["silent", "wake", "complete", "final wake"]),
     }),
   )
   .min(1)
-  .max(4);
+  .max(20);
 export const preview = z.strictObject({ code: spec.shape.code, checks });
 export const previewResult = z.array(z.string());
 const key = z.strictObject({
@@ -63,6 +63,11 @@ export const storedTask = task.extend({
   by: z.string().optional(),
   code: spec.shape.code,
   state: programState,
+  failing: z
+    .strictObject({ since: timestamp, count: z.int().positive() })
+    .optional(),
+  retryAt: timestamp.optional(),
+  undelivered: decision.optional(),
   run: z
     .strictObject({
       id: z.string(),
@@ -74,7 +79,9 @@ export const storedTask = task.extend({
     .nullable(),
 });
 export type StoredTask = z.infer<typeof storedTask>;
+export const retrying = "Will retry: ";
 function activityText(text: string) {
+  if (text.startsWith(retrying)) return "Check failed. It will try again.";
   if (text.startsWith("Program stopped:"))
     return "Check failed. Ask the Bot to review this task.";
   if (text === "Program completed") return "Task completed";
@@ -86,12 +93,16 @@ export function publicTask({
   code: _code,
   state: _state,
   by: _by,
+  failing: _failing,
+  undelivered: _undelivered,
+  retryAt,
   run,
   history,
   ...item
 }: StoredTask): Task {
   return {
     ...item,
+    nextAt: retryAt ?? item.nextAt,
     history: history.map((entry) => ({
       ...entry,
       text: activityText(entry.text),

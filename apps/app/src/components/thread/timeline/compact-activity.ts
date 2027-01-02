@@ -75,13 +75,22 @@ function staysInConversation(
   );
 }
 
+function isNoticeForAgent(row: TimelineRow) {
+  return (
+    row.kind === "conversation" &&
+    row.role === "user" &&
+    row.initiator === "system" &&
+    row.systemMessageKind !== "unlabeled"
+  );
+}
+
 export function hiddenTimeline(rows: TimelineRow[]) {
   const reveal = new Set<string>();
   function visible(items: TimelineRow[], nested: boolean) {
     const result: TimelineRow[] = [];
     for (const row of items) {
       if (row.kind === "conversation") {
-        if (!nested) result.push(row);
+        if (!nested && !isNoticeForAgent(row)) result.push(row);
         continue;
       }
       const children = timelineRowChildren(row);
@@ -200,6 +209,37 @@ export function compactTimeline({
     reveal,
     showsWorking: working && active !== undefined,
   };
+}
+
+function describedScript(row: TimelineRow) {
+  if (
+    row.kind !== "work" ||
+    (row.workKind !== "tool" && row.workKind !== "delegation") ||
+    row.toolName !== "codemode" ||
+    typeof row.toolArgs?.description !== "string" ||
+    !row.toolArgs.description.trim()
+  )
+    return null;
+  return row.presentation?.label.pending ?? null;
+}
+
+export function currentAction(rows: readonly TimelineRow[]): string | null {
+  let latest: string | null = null;
+  const queue = [...rows];
+  for (let row = queue.pop(); row; row = queue.pop()) {
+    if (row.kind === "conversation") {
+      if (row.role === "user") break;
+      continue;
+    }
+    if (row.kind === "turn") {
+      queue.push(...(row.children ?? []));
+      continue;
+    }
+    const action = describedScript(row);
+    if (action !== null && row.status === "pending") return action;
+    latest ??= action;
+  }
+  return latest;
 }
 
 function currentActivity(row: ThreadTimelineViewRow | undefined): string {

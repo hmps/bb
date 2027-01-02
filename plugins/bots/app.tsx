@@ -10,6 +10,7 @@ import {
 } from "@get-bb/plugin";
 import { definePlugin, useObserve } from "@get-bb/plugin/app";
 import { THREAD_INFO_SECTION_GROUPS } from "@get-bb/plugin/ui";
+import { AgentChat } from "bb-plugin-bb--agent-chat/contract";
 import {
   Bots,
   defaultCapabilities,
@@ -332,7 +333,16 @@ function ProfileSection({
 }
 
 export default definePlugin({
-  inject: [Bots, Providers, Threads, Shell, ThreadsView, Ui, Workspace],
+  inject: [
+    AgentChat,
+    Bots,
+    Providers,
+    Threads,
+    Shell,
+    ThreadsView,
+    Ui,
+    Workspace,
+  ],
   apply(ctx) {
     function useBotProvider() {
       const { data } = useObserve(ctx.providers.observe());
@@ -409,19 +419,29 @@ export default definePlugin({
         </>
       );
     }
-    function Waiting({ threadId }: { threadId: string }) {
+    function Waiting({
+      threadId,
+      action,
+    }: {
+      threadId: string;
+      action: string | null;
+    }) {
       const { data } = useObserve(ctx.bbBots.activity(threadId));
       return (
-        <Thinking tasks={data} portrait={<Portrait threadId={threadId} />} />
+        <Thinking
+          tasks={data}
+          portrait={<Portrait threadId={threadId} />}
+          action={action}
+        />
       );
     }
     ctx.shell.agentPresentation.add({
       providerId: "bb--bots",
       activity: "hidden",
       message: ChatMessage,
-      timelineFooter: function Indicator({ threadId, working }) {
+      timelineFooter: function Indicator({ threadId, working, action }) {
         return useBotProvider() && working ? (
-          <Waiting key={threadId} threadId={threadId} />
+          <Waiting key={threadId} threadId={threadId} action={action} />
         ) : null;
       },
       icon: function BotIcon({ threadId, className }) {

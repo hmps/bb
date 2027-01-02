@@ -157,7 +157,8 @@ function transcript(
           activity,
           timelineFooter:
             activity === "hidden"
-              ? ({ working }) => (working ? <span>Typing</span> : null)
+              ? ({ working, action }) =>
+                  working ? <span>{action ?? "Typing"}</span> : null
               : undefined,
           message,
         },
@@ -231,6 +232,95 @@ it("shows only the footer during hidden work and no trace after completion", () 
   );
   rerender(view([prompt, tool], true, null, "other"));
   expect(screen.queryByText("Typing")).toBeNull();
+});
+
+it("leaves bb's notices to the agent out of a hidden timeline", () => {
+  const ask = conversationRow({ id: "ask", seq: 1, role: "user", text: "Go" });
+  const from = (
+    id: string,
+    initiator: "system" | "agent",
+    systemMessageKind?: "child-completed" | "child-failed",
+  ) =>
+    conversationRow({
+      id,
+      seq: 2,
+      role: "user",
+      text: id,
+      initiator,
+      systemMessageKind,
+    });
+  const agent = from("agent", "agent");
+  const unlabeled = from("unlabeled", "system");
+  const done = from("done", "system", "child-completed");
+  const failed = from("failed", "system", "child-failed");
+  expect(
+    hiddenTimeline([
+      ask,
+      done,
+      turnRow({ children: [failed, reply] }),
+      agent,
+      unlabeled,
+    ]).rows,
+  ).toEqual([ask, reply, agent, unlabeled]);
+  expect(group([ask, done]).rows).toEqual([ask, done]);
+});
+
+it("tells the footer what the agent says it is doing, and nothing it didn't write", () => {
+  const view = transcript(undefined, "hidden");
+  const prompt = conversationRow({
+    id: "ask",
+    seq: 1,
+    role: "user",
+    text: "Am I free on Friday?",
+  });
+  const script = (
+    id: string,
+    description: string | undefined,
+    status: "pending" | "completed",
+  ) => {
+    const label = description ?? "Running script";
+    return toolRow({
+      id,
+      toolName: "codemode",
+      toolArgs: { code: "secret()", ...(description && { description }) },
+      status,
+      presentation: {
+        icon: { glyph: "Code" },
+        label: { pending: label, completed: label },
+      },
+    });
+  };
+  const checking = script("one", "Checking your calendar", "pending");
+  const { container, rerender } = render(view([prompt], true));
+  const shows = (rows: TimelineRow[], working = true) => {
+    rerender(view(rows, working));
+    return container.textContent;
+  };
+  expect(shows([prompt, checking])).toContain("Checking your calendar");
+  expect(container.textContent).not.toMatch(/secret|Typing/);
+  const checked = script("one", "Checking your calendar", "completed");
+  expect(shows([prompt, checked, thought])).toContain("Checking your calendar");
+  expect(
+    shows([
+      prompt,
+      checking,
+      reply,
+      script("two", "Writing it down", "completed"),
+    ]),
+  ).toContain("Checking your calendar");
+  expect(
+    shows([prompt, checked, script("two", undefined, "pending")]),
+  ).not.toContain("Running script");
+  expect(shows([prompt, { ...tool, status: "pending" }])).toContain("Typing");
+  expect(shows([prompt, turnRow({ children: [checking] })])).toContain(
+    "Checking your calendar",
+  );
+  expect(shows([prompt, checked, reply, { ...prompt, id: "next" }])).toContain(
+    "Typing",
+  );
+  expect(shows([prompt, checked, reply], false)).not.toMatch(
+    /Typing|Checking your calendar/,
+  );
 });
 
 it("keeps messages and nested requests without showing their routine siblings", () => {
